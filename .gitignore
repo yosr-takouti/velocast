@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+data/raw/
+data/processed/
+artifacts/
+mlruns/
+mlflow.db
+*.pkl

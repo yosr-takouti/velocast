@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1.7
+#
+# Two images from one file:
+#   docker build --target api     -t velocast-api .
+#   docker build --target trainer -t velocast-trainer .
+# The API image only carries the slim MLflow client; the trainer gets the
+# full training stack.
+
+ARG PYTHON_VERSION=3.12
+
+# ---------------------------------------------------------------- builders
+FROM python:${PYTHON_VERSION}-slim AS base-build
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+WORKDIR /build
+RUN python -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+COPY pyproject.toml README.md ./
+COPY src ./src
+
+FROM base-build AS api-build
+RUN pip install ".[serve]"
+
+FROM base-build AS trainer-build
+RUN pip install ".[train]"
+
+# ---------------------------------------------------------------- runtime base
+FROM python:${PYTHON_VERSION}-slim AS runtime
+ENV PATH=/opt/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    MLFLOW_DISABLE_TELEMETRY=true \
+    DO_NOT_TRACK=true
+RUN useradd --create-home --uid 10001 app
+WORKDIR /app
+
+# ---------------------------------------------------------------- api
+FROM runtime AS api
+COPY --from=api-build /opt/venv /opt/venv
+COPY service ./service
+# Fallback when MLflow is unreachable: mount a model file here
+ENV VELOCAST_LOCAL_MODEL=/app/artifacts/model.joblib
+USER 10001
+EXPOSE 8000
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
+CMD ["uvicorn", "service.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+
+# ---------------------------------------------------------------- trainer
+FROM runtime AS trainer
+COPY --from=trainer-build /opt/venv /opt/venv
+COPY scripts ./scripts
+ENV VELOCAST_DATA_DIR=/app/data \
+    VELOCAST_LOCAL_MODEL=/tmp/model.joblib
+USER 10001
+ENTRYPOINT ["velocast-train"]

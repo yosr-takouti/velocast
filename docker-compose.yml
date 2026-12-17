@@ -1,0 +1,59 @@
+# Local stack: MLflow tracking server + registry, a one-off trainer, and the API.
+#
+#   make data                     # sample data (or put real BIXI CSVs in data/raw/bixi)
+#   docker compose up -d mlflow
+#   docker compose run --rm trainer
+#   docker compose up -d api
+#
+# MLflow UI: http://localhost:5000    API docs: http://localhost:8000/docs
+
+services:
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.1
+    command: >
+      mlflow server
+      --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts
+      --serve-artifacts
+      --allowed-hosts mlflow:5000,localhost:5000,127.0.0.1:5000
+    environment:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-data:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  trainer:
+    build:
+      context: .
+      target: trainer
+    profiles: ["train"]
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+    volumes:
+      - ./data:/app/data:ro
+    depends_on:
+      mlflow:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      target: api
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      VELOCAST_MODEL_ALIAS: champion
+    ports:
+      - "8000:8000"
+    depends_on:
+      mlflow:
+        condition: service_healthy
+
+volumes:
+  mlflow-data:
