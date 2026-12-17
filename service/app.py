@@ -5,14 +5,21 @@
     GET  /model    which model version is serving and where it came from
     POST /predict  hourly departures for one or more (station, hour) pairs
 
+When VELOCAST_RELOAD_SECONDS is set, the service checks the registry on that
+interval and swaps in the new @champion without a restart, so a promotion
+(or a rollback) reaches production within a minute and with no dropped
+requests.
+
 Run locally:
     uvicorn service.app:app --reload
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -26,7 +33,7 @@ from pydantic import BaseModel, Field
 from velocast import __version__
 from velocast.config import TIMEZONE, get_settings
 from velocast.features import RAW_COLUMNS
-from velocast.model_store import LoadedModel, load_model
+from velocast.model_store import LoadedModel, champion_version, load_model
 
 MAX_BATCH = 1000
 
@@ -60,6 +67,34 @@ class PredictResponse(BaseModel):
 state: dict[str, LoadedModel | None] = {"model": None}
 
 
+def refresh_model() -> bool:
+    """Load the registry's current version if it differs from the one being
+    served. Returns True when the model was swapped."""
+    settings = get_settings()
+    current = state["model"]
+    try:
+        latest = champion_version(settings)
+    except Exception as exc:  # noqa: BLE001  registry unreachable: keep serving
+        log.warning(json.dumps({"event": "reload_check_failed", "error": str(exc)}))
+        return False
+    if latest is None or (current is not None and current.version == latest):
+        return False
+    new = load_model(settings)
+    state["model"] = new  # a single reference swap, safe for in-flight requests
+    log.info(json.dumps({
+        "event": "model_reloaded",
+        "from_version": current.version if current else None,
+        "to_version": new.version,
+    }))
+    return True
+
+
+async def _reload_loop(interval: float) -> None:
+    while True:
+        await asyncio.sleep(interval)
+        await asyncio.to_thread(refresh_model)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     try:
@@ -69,7 +104,12 @@ async def lifespan(_: FastAPI):
     except FileNotFoundError as exc:
         # Stay up so /health answers; /ready will report not ready.
         log.error(json.dumps({"event": "model_missing", "error": str(exc)}))
+
+    interval = float(os.getenv("VELOCAST_RELOAD_SECONDS", "0"))
+    reloader = asyncio.create_task(_reload_loop(interval)) if interval > 0 else None
     yield
+    if reloader:
+        reloader.cancel()
     state["model"] = None
 
 

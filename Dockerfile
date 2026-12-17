@@ -21,7 +21,7 @@ FROM base-build AS api-build
 RUN pip install ".[serve]"
 
 FROM base-build AS trainer-build
-RUN pip install ".[train]"
+RUN pip install ".[train,orchestrate]"
 
 # ---------------------------------------------------------------- runtime base
 FROM python:${PYTHON_VERSION}-slim AS runtime
@@ -29,6 +29,7 @@ ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     MLFLOW_DISABLE_TELEMETRY=true \
+    PREFECT_SERVER_ANALYTICS_ENABLED=false \
     DO_NOT_TRACK=true
 RUN useradd --create-home --uid 10001 app
 WORKDIR /app
@@ -46,6 +47,8 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
 CMD ["uvicorn", "service.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
 
 # ---------------------------------------------------------------- trainer
+# Default command trains once. The compose "scheduler" service runs the same
+# image with `python -m velocast.pipeline serve` for the weekly Prefect flow.
 FROM runtime AS trainer
 COPY --from=trainer-build /opt/venv /opt/venv
 COPY scripts ./scripts

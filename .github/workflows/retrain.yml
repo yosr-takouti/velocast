@@ -1,0 +1,35 @@
+name: retrain-now
+
+# Starts an extra run of the Prefect retraining flow outside its weekly
+# schedule, for example after a fix to the ingestion code.
+#
+# Secrets (on the production environment):
+#   PREFECT_API_URL   Prefect server or Prefect Cloud workspace URL
+#   PREFECT_API_KEY   only for Prefect Cloud
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_ingest:
+        description: "Reuse the last processed dataset"
+        type: boolean
+        default: false
+
+jobs:
+  trigger:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      PREFECT_API_URL: ${{ secrets.PREFECT_API_URL }}
+      PREFECT_API_KEY: ${{ secrets.PREFECT_API_KEY }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "prefect>=3,<4"
+      - name: Trigger the deployment
+        env:
+          SKIP_INGEST: ${{ inputs.skip_ingest }}
+        run: |
+          prefect deployment run "velocast-retrain/weekly" \
+            --param skip_ingest="$SKIP_INGEST"

@@ -34,6 +34,11 @@ class Settings:
         default_factory=lambda: os.getenv("MLFLOW_TRACKING_URI")
     )
 
+    # "manual": new versions wait as @challenger; "auto": promote when the gate passes
+    promotion_mode: str = field(
+        default_factory=lambda: os.getenv("VELOCAST_PROMOTION_MODE", "manual")
+    )
+
     @property
     def raw_dir(self) -> Path:
         return self.data_dir / "raw"

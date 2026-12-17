@@ -11,13 +11,14 @@ jobs:
     env:
       MLFLOW_DISABLE_TELEMETRY: "true"
       DO_NOT_TRACK: "true"
+      PREFECT_SERVER_ANALYTICS_ENABLED: "false"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -e ".[train,serve,dev]" ruff
+      - run: pip install -e ".[train,serve,orchestrate,dev]" ruff
       - run: ruff check src service tests scripts
       - run: pytest -q
 
