@@ -55,3 +55,13 @@ output "mlflow_db_identifier" {
 output "karpenter_node_role" {
   value = module.karpenter.node_iam_role_name
 }
+
+output "github_ops_role_arn" {
+  description = "AWS_OPS_ROLE_ARN repository variable (sleep/wake, price refresh)"
+  value       = aws_iam_role.github_ops.arn
+}
+
+output "github_plan_role_arn" {
+  description = "AWS_PLAN_ROLE_ARN repository variable (terraform plan on PRs)"
+  value       = aws_iam_role.github_plan.arn
+}

@@ -2,9 +2,10 @@ name: deploy
 
 # GitOps delivery. On every merge to main that changes the application:
 #   1. build the api, trainer and mlflow images, tagged with the commit SHA
-#   2. push them to ECR (OIDC role, no stored AWS keys)
-#   3. commit the new tags to deploy/overlays/aws/kustomization.yaml
-# ArgoCD notices the commit and rolls the new images out on EKS. Rolling back
+#   2. scan them with Trivy: a fixable CRITICAL vulnerability stops the release
+#   3. push them to ECR (OIDC role, no stored AWS keys)
+#   4. commit the new tags to deploy/overlays/aws/kustomization.yaml
+# ArgoCD notices the commit and Argo Rollouts releases the API as a canary. Rolling back
 # a release is a `git revert` of that commit.
 #
 # Repository variables (Settings > Secrets and variables > Actions > Variables):
@@ -60,14 +61,28 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
       - uses: aws-actions/amazon-ecr-login@v2
       - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - name: Build
+        uses: docker/build-push-action@v6
         with:
           context: .
           target: ${{ matrix.target }}
-          push: true
+          load: true
           tags: ${{ vars.ECR_REGISTRY }}/velocast/${{ matrix.target }}:${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.target }}
           cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+      # Nothing with a known, fixable CRITICAL vulnerability reaches ECR.
+      # Accepted exceptions go in .trivyignore, with a reason.
+      - name: Scan with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ vars.ECR_REGISTRY }}/velocast/${{ matrix.target }}:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+          format: table
+      - name: Push
+        run: docker push "${{ vars.ECR_REGISTRY }}/velocast/${{ matrix.target }}:${{ github.sha }}"
 
   release:
     needs: images

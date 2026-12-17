@@ -1,0 +1,94 @@
+name: infra-plan
+
+# On every pull request that touches the infrastructure:
+#   cost    Infracost comments the monthly cost difference (no AWS access needed)
+#   plan    terraform plan against the real state, posted as a comment
+#           (only when the remote state is configured: vars.TF_STATE_BUCKET)
+#
+# Secrets: INFRACOST_API_KEY (free key from infracost.io)
+# Variables: AWS_PLAN_ROLE_ARN, AWS_REGION, TF_STATE_BUCKET
+
+on:
+  pull_request:
+    paths:
+      - "infra/terraform/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+  id-token: write
+
+jobs:
+  cost:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: infracost/actions/setup@v3
+        with:
+          api-key: ${{ secrets.INFRACOST_API_KEY }}
+      - name: Cost of the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+      - run: infracost breakdown --path infra/terraform --format json --out-file /tmp/base.json
+      - name: Cost of this pull request
+        uses: actions/checkout@v4
+      - run: |
+          infracost diff --path infra/terraform --compare-to /tmp/base.json \
+            --format json --out-file /tmp/diff.json
+      - name: Comment
+        run: |
+          infracost comment github --path /tmp/diff.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --pull-request "${{ github.event.pull_request.number }}" \
+            --github-token "${{ github.token }}" \
+            --behavior update
+
+  plan:
+    if: vars.TF_STATE_BUCKET != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Init with the remote state
+        run: |
+          sed "s/REPLACE-with-your-state-bucket/${{ vars.TF_STATE_BUCKET }}/" backend.tf.example > backend.tf
+          terraform init -input=false
+      # -refresh=false: the read-only role reads the state, not the live
+      # cluster objects (it has no access to Kubernetes secrets).
+      - name: Plan
+        id: plan
+        run: |
+          set +e
+          terraform plan -refresh=false -lock=false -input=false -no-color \
+            -var "tf_state_bucket=${{ vars.TF_STATE_BUCKET }}" > plan.txt 2>&1
+          echo "exitcode=$?" >> "$GITHUB_OUTPUT"
+      - name: Comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let plan = fs.readFileSync('infra/terraform/plan.txt', 'utf8');
+            if (plan.length > 60000) plan = plan.slice(-60000);
+            const marker = '<!-- velocast-terraform-plan -->';
+            const body = `${marker}\n### Terraform plan\n\n\`\`\`\n${plan}\n\`\`\``;
+            const { data: comments } = await github.rest.issues.listComments({
+              ...context.repo, issue_number: context.issue.number });
+            const old = comments.find(c => c.body.includes(marker));
+            if (old) {
+              await github.rest.issues.updateComment({ ...context.repo, comment_id: old.id, body });
+            } else {
+              await github.rest.issues.createComment({
+                ...context.repo, issue_number: context.issue.number, body });
+            }
+      - name: Fail on plan errors
+        if: steps.plan.outputs.exitcode != '0'
+        run: exit 1

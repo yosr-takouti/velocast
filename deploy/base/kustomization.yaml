@@ -12,11 +12,14 @@ resources:
   - serviceaccounts.yaml
   - mlflow.yaml
   - api.yaml
+  - canary-analysis.yaml
   - worker.yaml
   - keda.yaml
   - retrain.yaml
   - networkpolicy.yaml
   - monitor.yaml
+  - autopilot.yaml
+  - fetch.yaml
   - monitoring/scrape.yaml
   - monitoring/prometheusrule.yaml
 

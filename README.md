@@ -127,7 +127,7 @@ The API checks the registry every `VELOCAST_RELOAD_SECONDS` and swaps in the new
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci` | every push and PR | lint, 58 tests, checks generated alerts and dashboard, builds the Docker images |
+| `ci` | every push and PR | lint, 74 tests, checks generated alerts and dashboard, builds the Docker images |
 | `model-check` | PRs touching model code | retrains on the fixed sample and fails if RMSE or MAE are more than 5% worse than `ci/reference_metrics.json` |
 | `promote-model` | manual, with approval | promotes or rolls back `@champion` |
 | `retrain-now` | manual | starts an extra run of the Prefect deployment |
@@ -334,6 +334,38 @@ Asleep, the EKS control plane is most of what is left; for breaks longer than a 
 - **Graviton (arm64) nodes**: about 20% cheaper, but needs multi-architecture images for the API, trainer and MLflow. A good next step.
 - **Savings Plans or Reserved Instances** for the two system nodes: worth it only for an environment that runs all year.
 
+## Automation
+
+Everything that used to need a person, except the decisions that should.
+
+| # | What | How | Where |
+|---|---|---|---|
+| 1 | **Office hours** for AWS | GitHub Actions puts the environment to sleep at 23:00 and wakes it at 08:00 on weekdays (Montréal time); AWS Budgets emails at 80% of the monthly budget and when the forecast passes 100% | `schedule-env.yml`, `automation.tf` |
+| 2 | **Retrain on drift** | Alertmanager sends `VelocastFeatureDrift` to the autopilot, which starts a retrain Job from the CronJob; at most one per 24 h | `src/velocast/autopilot.py`, `deploy/base/autopilot.yaml` |
+| 3 | **Roll back on bad accuracy** | on `VelocastAccuracyDegraded` the autopilot restores `@previous` (live within a minute) and starts a retrain | same |
+| 4 | **Canary releases** | the API is an Argo Rollout: new images go to part of the pods, Prometheus checks the canary's model status, error rate and p95 latency five times, and a failure aborts and rolls back | `deploy/base/api.yaml`, `canary-analysis.yaml` |
+| 5 | **New data** | on the 2nd of each month, `velocast-fetch` reads the Montréal open data portal (CKAN API), uploads new or updated BIXI files to S3 and starts a retrain | `src/velocast/fetch.py`, `deploy/base/fetch.yaml` |
+| 6 | **Infra review** | each infra PR gets an Infracost comment with the monthly cost difference and, with remote state, the `terraform plan` | `infra-plan.yml` |
+| 7 | **Dependencies and prices** | Renovate opens weekly PRs for charts, providers, actions and Python packages, and pins the ranges left in the ArgoCD apps; every Monday a workflow refreshes AWS prices and the cost report and opens a PR | `renovate.json`, `refresh-prices.yml` |
+| 8 | **Image scanning** | Trivy scans every image before the push; a fixable CRITICAL vulnerability stops the release | `deploy.yml`, `.trivyignore` |
+
+### Guard rails on the autopilot
+
+An automation that loops is worse than none, so the autopilot is deliberately cautious:
+
+- one automatic retrain per 24 hours, and one automatic rollback per 24 hours, so two bad models can never be swapped back and forth
+- no rollback if the champion has served for more than 14 days: the previous model is older still, so it only retrains
+- new versions from a retrain still go through the evaluation gate and the approval workflow before production
+- `VELOCAST_AUTOPILOT_DRY_RUN=true` logs every decision without acting, which is how to start
+- every decision is logged, counted (`velocast_autopilot_actions_total`), listed at `/history` and sent to Slack or Teams if a `velocast-notifications` secret holds `VELOCAST_WEBHOOK_URL`
+- least privilege: its Kubernetes role can read one CronJob and create Jobs, nothing else, and only the monitoring namespace can reach it
+
+### Setup
+
+GitHub repository variables, all from `terraform output`: `AWS_OPS_ROLE_ARN`, `AWS_PLAN_ROLE_ARN`, `VELOCAST_CLUSTER`, `VELOCAST_NODEGROUP`, `VELOCAST_DB_ID`, `AWS_REGION`, plus `TF_STATE_BUCKET` once the state is in S3. Secret: `INFRACOST_API_KEY`. Install the Renovate GitHub app on the repository. In `terraform.tfvars`, set `budget_email` to turn the budget on. Set `ENV_SCHEDULE_ENABLED` to `false` to pause the office hours.
+
+Code changes go out as canaries; model changes go through the gate, an approval, and automatic rollback if live accuracy drops. Both paths can undo themselves.
+
 ## Training details
 
 - **Split:** the last 4 weeks are held out. Nothing from that period is seen during fitting.
@@ -389,7 +421,12 @@ Local API latency for one prediction, measured with 200 sequential requests: p50
 - [x] **Phase 3:** EKS with Terraform, SQS batch path scaled by KEDA from zero, EKS Pod Identity, GitOps with ArgoCD, deploy through GitHub OIDC
 - [x] **Phase 4:** Prometheus metrics, Grafana dashboard, 10 alert rules, prediction logging to S3, daily drift (PSI) and live accuracy checks
 - [x] **Phase 5:** Karpenter with Spot from zero, NAT instance, sleep mode, OpenCost, measured throughput and cost per 1,000 predictions before and after
+- [x] **Automation:** office hours and budget alerts, drift-triggered retraining, automatic rollback, canary releases, monthly data fetch, plan and cost on PRs, Renovate, weekly price refresh, Trivy
 
 ## Data licence
 
 Trip data: BIXI Montréal, published under the Creative Commons Attribution licence. Weather: Open-Meteo.
+
+## Licence
+
+Code under the MIT licence (see `LICENSE`). Trip data: BIXI Montréal, Creative Commons Attribution. Weather: Open-Meteo.

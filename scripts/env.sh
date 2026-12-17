@@ -11,11 +11,13 @@
 # after 7 days stopped: for longer breaks, use `make tf-destroy`.
 set -euo pipefail
 
+# Values come from the environment when set (GitHub Actions), otherwise from
+# the local Terraform outputs.
 TF="terraform -chdir=$(dirname "$0")/../infra/terraform"
-REGION=$($TF output -raw region)
-CLUSTER=$($TF output -raw cluster_name)
-NODEGROUP=$($TF output -raw system_node_group_name)
-DB=$($TF output -raw mlflow_db_identifier)
+REGION=${VELOCAST_REGION:-$($TF output -raw region)}
+CLUSTER=${VELOCAST_CLUSTER:-$($TF output -raw cluster_name)}
+NODEGROUP=${VELOCAST_NODEGROUP:-$($TF output -raw system_node_group_name)}
+DB=${VELOCAST_DB_ID:-$($TF output -raw mlflow_db_identifier)}
 
 case "${1:-status}" in
   sleep)

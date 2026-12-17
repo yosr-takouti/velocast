@@ -1,0 +1,45 @@
+# Health checks run against the canary pods only (their Prometheus series
+# carry the rollouts_pod_template_hash label, see monitoring/scrape.yaml).
+# Each metric is measured 5 times, one minute apart; one failure aborts.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: velocast-api-canary
+spec:
+  args:
+    - name: canary-hash
+  metrics:
+    - name: model-loaded
+      # The canary must have a model loaded and be reporting it.
+      interval: 1m
+      count: 5
+      failureLimit: 1
+      successCondition: result[0] >= 1
+      provider:
+        prometheus:
+          address: http://kube-prometheus-stack-prometheus.monitoring:9090
+          query: |
+            sum(velocast_model_info{rollouts_pod_template_hash="{{args.canary-hash}}"}) or vector(0)
+    - name: error-ratio
+      interval: 1m
+      count: 5
+      failureLimit: 1
+      successCondition: result[0] < 0.01
+      provider:
+        prometheus:
+          address: http://kube-prometheus-stack-prometheus.monitoring:9090
+          query: |
+            (
+              sum(rate(velocast_http_requests_total{rollouts_pod_template_hash="{{args.canary-hash}}", status=~"5.."}[2m]))
+              / clamp_min(sum(rate(velocast_http_requests_total{rollouts_pod_template_hash="{{args.canary-hash}}"}[2m])), 1e-9)
+            ) or vector(0)
+    - name: predict-p95-latency
+      interval: 1m
+      count: 5
+      failureLimit: 1
+      successCondition: isNaN(result[0]) || result[0] < 0.3
+      provider:
+        prometheus:
+          address: http://kube-prometheus-stack-prometheus.monitoring:9090
+          query: |
+            histogram_quantile(0.95, sum by (le) (rate(velocast_http_request_duration_seconds_bucket{route="/predict", rollouts_pod_template_hash="{{args.canary-hash}}"}[2m]))) or vector(0)

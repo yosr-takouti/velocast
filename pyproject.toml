@@ -23,7 +23,10 @@ dependencies = [
 train = ["mlflow>=3.0"]
 orchestrate = ["prefect>=3.0,<4"]
 # The API only needs the MLflow client, so it uses the much smaller mlflow-skinny.
-serve = ["fastapi>=0.110", "uvicorn[standard]>=0.29", "mlflow-skinny>=3.0", "skops>=0.10"]
+serve = [
+    "fastapi>=0.110", "uvicorn[standard]>=0.29", "mlflow-skinny>=3.0", "skops>=0.10",
+    "kubernetes>=29",
+]
 dev = ["pytest>=8", "httpx>=0.27", "moto[s3,sqs]>=5", "nbformat>=5", "nbconvert>=7", "ipykernel>=6"]
 
 [project.scripts]
@@ -34,6 +37,7 @@ velocast-promote = "velocast.registry:main"
 velocast-worker = "velocast.worker:main"
 velocast-monitor = "velocast.monitoring:main"
 velocast-cost = "velocast.cost:main"
+velocast-fetch = "velocast.fetch:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

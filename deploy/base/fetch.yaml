@@ -1,0 +1,103 @@
+# Monthly check for new BIXI trip files (2nd of the month, 05:00 Montréal).
+# New files go to S3 and a retrain Job is started right away, instead of
+# waiting for the next Monday.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: velocast-fetch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: velocast-fetch
+rules:
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["get"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: velocast-fetch
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: velocast-fetch
+subjects:
+  - kind: ServiceAccount
+    name: velocast-fetch
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: velocast-fetch
+  annotations:
+    checkov.io/skip1: CKV_K8S_38=needs its token to start the retrain Job
+spec:
+  schedule: "0 5 2 * *"
+  timeZone: America/Montreal
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: velocast-fetch
+        spec:
+          serviceAccountName: velocast-fetch
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          nodeSelector:
+            velocast.io/pool: jobs
+          tolerations:
+            - key: velocast.io/interruptible
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: fetch
+              image: velocast-api
+              command: ["velocast-fetch", "--trigger-retrain"]
+              envFrom:
+                - configMapRef:
+                    name: velocast-aws
+              env:
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: HOME
+                  value: /tmp
+                - name: TMPDIR
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 256Mi
+                limits:
+                  memory: 1Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir:
+                sizeLimit: 8Gi

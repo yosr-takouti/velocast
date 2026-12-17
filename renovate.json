@@ -1,0 +1,59 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "timezone": "America/Montreal",
+  "schedule": ["before 6am on monday"],
+  "labels": ["dependencies"],
+  "prConcurrentLimit": 5,
+  "argocd": {
+    "managerFilePatterns": ["/^deploy/argocd/apps/.+\\.yaml$/"]
+  },
+  "kubernetes": {
+    "managerFilePatterns": ["/^deploy/.+\\.yaml$/"]
+  },
+  "packageRules": [
+    {
+      "description": "Turn the version ranges left in the ArgoCD apps into exact, reviewed versions",
+      "matchManagers": ["argocd"],
+      "rangeStrategy": "pin"
+    },
+    {
+      "description": "Our own images are released by the deploy workflow, not by Renovate",
+      "matchDepNames": ["velocast-api", "velocast-trainer", "velocast-mlflow"],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["terraform"],
+      "groupName": "terraform providers and modules"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions",
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "automerge": true
+    },
+    {
+      "matchManagers": ["pep621"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "python minor and patch"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Karpenter Helm chart version (OCI chart, set in a Terraform variable)",
+      "customType": "regex",
+      "managerFilePatterns": ["/^infra/terraform/variables\\.tf$/"],
+      "matchStrings": ["variable \"karpenter_version\"[\\s\\S]*?default\\s*=\\s*\"(?<currentValue>[^\"]+)\""],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "public.ecr.aws/karpenter/karpenter"
+    },
+    {
+      "description": "MLflow version of the MLflow server image",
+      "customType": "regex",
+      "managerFilePatterns": ["/^Dockerfile$/"],
+      "matchStrings": ["ARG MLFLOW_VERSION=(?<currentValue>\\S+)"],
+      "datasourceTemplate": "pypi",
+      "depNameTemplate": "mlflow"
+    }
+  ]
+}
