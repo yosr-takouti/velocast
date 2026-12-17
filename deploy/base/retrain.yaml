@@ -1,0 +1,111 @@
+# Weekly retraining on the cluster: Monday 03:00, Montréal time.
+#
+# Kubernetes is the scheduler here; the job runs the same Prefect flow as
+# locally (ingest, validate, train, report). If the prefect secret below
+# exists with a PREFECT_API_URL (Prefect Cloud or a Prefect server), every
+# run also shows up in the Prefect UI.
+#
+# Trigger a run by hand:
+#   kubectl -n velocast create job --from=cronjob/velocast-retrain retrain-manual
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: velocast-retrain
+spec:
+  schedule: "0 3 * * 1"
+  timeZone: America/Montreal
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 3600
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: velocast-retrain
+        spec:
+          serviceAccountName: velocast-retrain
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: fetch-data
+              image: amazon/aws-cli:2.27.0
+              command: ["sh", "-c"]
+              args:
+                - aws s3 sync "s3://${VELOCAST_DATA_BUCKET}/raw/" /data/raw/ --only-show-errors
+              envFrom:
+                - configMapRef:
+                    name: velocast-aws
+              env:
+                - name: HOME
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: 100m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+                - name: tmp
+                  mountPath: /tmp
+          containers:
+            - name: retrain
+              image: velocast-trainer
+              command: ["python", "-m", "velocast.pipeline", "run"]
+              envFrom:
+                - configMapRef:
+                    name: velocast-aws
+                - secretRef:
+                    name: prefect
+                    optional: true
+              env:
+                - name: MLFLOW_TRACKING_URI
+                  value: http://velocast-mlflow:5000
+                - name: VELOCAST_DATA_DIR
+                  value: /data
+                - name: VELOCAST_TRIPS_DIR
+                  value: /data/raw/bixi
+                - name: VELOCAST_LOCAL_MODEL
+                  value: /tmp/model.joblib
+                - name: VELOCAST_PROMOTION_MODE
+                  value: manual
+                - name: HOME
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: 2Gi
+                limits:
+                  memory: 4Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: data
+              emptyDir:
+                sizeLimit: 5Gi
+            - name: tmp
+              emptyDir: {}

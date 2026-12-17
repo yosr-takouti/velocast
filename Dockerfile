@@ -56,3 +56,16 @@ ENV VELOCAST_DATA_DIR=/app/data \
     VELOCAST_LOCAL_MODEL=/tmp/model.joblib
 USER 10001
 ENTRYPOINT ["velocast-train"]
+
+# ---------------------------------------------------------------- mlflow
+# MLflow server for EKS: adds the PostgreSQL driver and boto3 for S3 that the
+# upstream image does not ship.
+FROM python:${PYTHON_VERSION}-slim AS mlflow
+ARG MLFLOW_VERSION=3.18.1
+ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    MLFLOW_DISABLE_TELEMETRY=true PYTHONUNBUFFERED=1
+RUN pip install "mlflow==${MLFLOW_VERSION}" "psycopg2-binary>=2.9" "boto3>=1.34" \
+    && useradd --create-home --uid 10001 app
+USER 10001
+EXPOSE 5000
+CMD ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000"]

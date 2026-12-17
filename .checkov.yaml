@@ -1,0 +1,25 @@
+# Checks skipped on purpose, with the reason. Everything else must pass.
+skip-check:
+  # Rendered by kustomize, not visible to a scan of the base folder:
+  - CKV_K8S_21   # namespace is set by kustomization.yaml
+  - CKV_K8S_14   # image tags are set by the overlay (commit SHA)
+  - CKV_K8S_43   # tags are immutable in ECR, digests not needed
+  - CKV_K8S_15   # immutable tags make IfNotPresent safe
+  # Deliberate choices:
+  - CKV_K8S_11   # no CPU limits: they cause throttling; requests are set
+  - CKV_K8S_35   # DB URI injected as env by MLflow's own convention
+  - CKV_K8S_9    # batch worker serves no traffic, readiness does not apply
+  - CKV_TF_1     # registry modules are pinned by version
+  # Cost trade-offs for a personal project, revisit for production:
+  - CKV_AWS_18   # S3 access logging
+  - CKV_AWS_21   # S3 versioning
+  - CKV_AWS_144  # S3 cross-region replication
+  - CKV_AWS_145  # S3 KMS (SSE-S3 is used)
+  - CKV2_AWS_62  # S3 event notifications
+  - CKV_AWS_136  # ECR KMS (AES256 is used)
+  - CKV_AWS_157  # RDS Multi-AZ
+  - CKV_AWS_293  # RDS deletion protection (environment is torn down often)
+  - CKV_AWS_353  # RDS Performance Insights
+  - CKV_AWS_118  # RDS enhanced monitoring
+  - CKV_AWS_129  # RDS log exports
+  - CKV2_AWS_30  # RDS query logging

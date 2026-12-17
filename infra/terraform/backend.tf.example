@@ -1,0 +1,11 @@
+# Copy to backend.tf to keep the Terraform state in S3 with native locking
+# (Terraform 1.10+). Create the bucket once by hand before `terraform init`.
+terraform {
+  backend "s3" {
+    bucket       = "REPLACE-with-your-state-bucket"
+    key          = "velocast/terraform.tfstate"
+    region       = "ca-central-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}

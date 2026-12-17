@@ -1,4 +1,6 @@
-.PHONY: install data ingest validate train retrain promote rollback model-check serve test up train-docker down clean
+TF := terraform -chdir=infra/terraform
+
+.PHONY: tf-init tf-plan tf-apply tf-destroy kubeconfig upload-data argocd-ui api-forward install data ingest validate train retrain promote rollback model-check serve test up train-docker down clean
 
 export MLFLOW_DISABLE_TELEMETRY=true
 export DO_NOT_TRACK=true
@@ -52,3 +54,31 @@ down:
 
 clean:
 	rm -rf artifacts mlruns mlflow.db .pytest_cache
+
+# ---------------------------------------------------------------- AWS (phase 3)
+
+tf-init:
+	$(TF) init
+
+tf-plan:
+	$(TF) plan
+
+tf-apply:
+	$(TF) apply
+
+# Tears everything down. Run it when you stop working on the cluster.
+tf-destroy:
+	$(TF) destroy
+
+kubeconfig:
+	$$($(TF) output -raw configure_kubectl)
+
+upload-data:
+	aws s3 sync data/raw "s3://$$($(TF) output -raw data_bucket)/raw/"
+
+argocd-ui:
+	@echo "admin password: $$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)"
+	kubectl -n argocd port-forward svc/argocd-server 8080:80
+
+api-forward:
+	kubectl -n velocast port-forward svc/velocast-api 8000:80

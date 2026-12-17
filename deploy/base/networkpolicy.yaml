@@ -1,0 +1,45 @@
+# Deny all inbound traffic in the namespace, then open only what is used:
+#   API      <- anything in the cluster (port 8000)
+#   MLflow   <- API, worker and retrain jobs (port 5000)
+# Outbound traffic is left open (SQS, S3, RDS, Open-Meteo).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: velocast-api
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - port: 8000
+          protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-mlflow-clients
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: velocast-mlflow
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [velocast-api, velocast-worker, velocast-retrain]
+      ports:
+        - port: 5000
+          protocol: TCP
