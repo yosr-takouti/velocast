@@ -1,0 +1,20 @@
+# Production overlay for EKS. The image lines are rewritten by the deploy
+# workflow (.github/workflows/deploy.yml) on every merge to main: it pushes
+# images tagged with the commit SHA to ECR, then commits the new tags here.
+# ArgoCD sees the commit and rolls the change out.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+images:
+  - name: velocast-api
+    newName: ACCOUNT_ID.dkr.ecr.ca-central-1.amazonaws.com/velocast/api
+    newTag: initial
+  - name: velocast-trainer
+    newName: ACCOUNT_ID.dkr.ecr.ca-central-1.amazonaws.com/velocast/trainer
+    newTag: initial
+  - name: velocast-mlflow
+    newName: ACCOUNT_ID.dkr.ecr.ca-central-1.amazonaws.com/velocast/mlflow
+    newTag: initial

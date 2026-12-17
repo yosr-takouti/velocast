@@ -127,12 +127,102 @@ The API checks the registry every `VELOCAST_RELOAD_SECONDS` and swaps in the new
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci` | every push and PR | lint, 32 tests, builds both Docker images |
+| `ci` | every push and PR | lint, 38 tests, builds the Docker images |
 | `model-check` | PRs touching model code | retrains on the fixed sample and fails if RMSE or MAE are more than 5% worse than `ci/reference_metrics.json` |
 | `promote-model` | manual, with approval | promotes or rolls back `@champion` |
 | `retrain-now` | manual | starts an extra run of the Prefect deployment |
 
 After an intended model change, run `python scripts/check_model.py --update` and commit the new reference.
+
+## Running on AWS (phase 3)
+
+### What gets deployed
+
+```
+                        GitHub (main)
+          push ──> deploy.yml: test, build, push to ECR, bump tags
+                              │ commit
+                              v
+                 ArgoCD (app of apps) ─────────> KEDA (Helm)
+                              │
+   ┌──────────────────── EKS, namespace velocast ─────────────────────┐
+   │                                                                   │
+   │  velocast-api (HPA 2..6) ──POST /batch──> S3 batch/inputs         │
+   │        │                         └──────> SQS velocast-batch      │
+   │        │                                        │  queue depth    │
+   │        │                       KEDA ScaledObject ┘  (0..10 pods)  │
+   │        │                                        v                 │
+   │        │                         velocast-worker ──> S3 results   │
+   │        v                                                          │
+   │  velocast-mlflow ──> RDS PostgreSQL (registry) + S3 mlflow/       │
+   │        ^                                                          │
+   │  velocast-retrain CronJob (Mon 03:00) runs the Prefect flow       │
+   └───────────────────────────────────────────────────────────────────┘
+        failed jobs x3 ──> SQS DLQ ──> CloudWatch alarm
+```
+
+| Piece | Where | Notes |
+|---|---|---|
+| VPC, EKS, node group | `infra/terraform` | 2 AZs, one NAT gateway, S3 gateway endpoint |
+| SQS queue + DLQ | `storage.tf` | 3 attempts, then the DLQ; alarm when the DLQ is not empty |
+| S3, ECR, RDS | `storage.tf`, `database.tf` | private, encrypted, immutable image tags |
+| IAM | `pod_identity.tf` | one role per workload through **EKS Pod Identity**, no keys anywhere |
+| CI access | `github_oidc.tf` | GitHub OIDC role that can only push to the three ECR repos, only from main |
+| ArgoCD | `bootstrap.tf` | installed by Terraform, then manages everything else from `deploy/` |
+| Workloads | `deploy/base` | API, worker, MLflow, retrain CronJob, HPA, PDB, NetworkPolicies |
+| KEDA | `deploy/argocd/apps/keda.yaml` | official chart, operator bound to a read-only SQS role |
+
+Every pod runs as non-root with a read-only root filesystem and no Linux capabilities. Inbound traffic is denied by default in the namespace. Checkov reports 0 failed checks on the Terraform and the manifests; the few skips are listed with their reason in `.checkov.yaml`.
+
+### The batch path
+
+```bash
+curl -X POST localhost:8000/batch -H 'content-type: application/json' -d '{"items": [...]}'
+# 202 {"job_id": "3f9c...", "status": "pending", "status_url": "/batch/3f9c..."}
+curl localhost:8000/batch/3f9c...
+# {"status": "done", "result_uri": "s3://.../batch/results/3f9c....parquet", "download_url": "https://..."}
+```
+
+- Rows go to S3 and only a pointer goes on the queue, so a 50,000-row job is a 200-byte message.
+- KEDA asks for one worker per 5 waiting jobs, up to 10, and goes back to **zero** after 2 minutes of empty queue.
+- On scale-in, a worker finishes its current job before exiting (SIGTERM handling, 330 s grace period).
+- Bad input is written to `batch/errors/` and dropped; any other failure is retried by SQS, then parked in the DLQ.
+
+### First deployment
+
+Needs: an AWS account, the AWS CLI signed in, Terraform 1.9+, kubectl.
+
+```bash
+cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars   # set github_repo
+make tf-init tf-apply            # about 20 minutes, mostly EKS and RDS
+make kubeconfig
+```
+
+Then in GitHub, under Settings > Secrets and variables > Actions > Variables, add `AWS_DEPLOY_ROLE_ARN`, `ECR_REGISTRY` (both from `terraform output`) and `AWS_REGION`. Run the **deploy** workflow once by hand: it pushes the first images and commits their tags, and ArgoCD rolls everything out.
+
+```bash
+make data upload-data            # or put real BIXI files in data/raw first
+kubectl -n velocast create job --from=cronjob/velocast-retrain first-train
+make api-forward                 # API on localhost:8000
+make argocd-ui                   # ArgoCD on localhost:8080
+python scripts/load_batch.py --jobs 60 --wait
+kubectl -n velocast get deploy velocast-worker -w    # watch 0 -> 10 -> 0
+```
+
+### Cost and teardown
+
+Rough on-demand prices in ca-central-1 at the time of writing, to check against the AWS pricing pages: the EKS control plane is about 0.10 USD an hour, two t3.medium nodes about 0.10, the NAT gateway about 0.05 plus traffic, and RDS db.t4g.micro about 0.02. That is roughly **0.27 USD an hour, or 6.50 a day** with the cluster idle. Workers cost nothing when the queue is empty.
+
+**Run `make tf-destroy` at the end of every session.** Phase 5 adds Spot nodes and measures the real numbers.
+
+### Infra CI
+
+| Workflow | Trigger | What it does |
+|---|---|---|
+| `infra` | PRs touching `infra/` or `deploy/` | `terraform fmt` and `validate`, renders the overlay and checks it with kubeconform (including the KEDA and ArgoCD CRDs), Checkov |
+| `deploy` | merge to main touching the app | tests, builds and pushes 3 images to ECR with OIDC, commits the new tags for ArgoCD |
+
+Before pushing Terraform changes, run `terraform fmt -recursive infra/terraform`.
 
 ## Training details
 
@@ -175,12 +265,14 @@ Local API latency for one prediction, measured with 200 sequential requests: p50
 | `VELOCAST_TRIPS_DIR` | `data/raw/bixi` | Where the flow reads new trip files |
 | `VELOCAST_RETRAIN_CRON` | `0 3 * * 1` | Retraining schedule (Montréal time) |
 | `VELOCAST_WEBHOOK_URL` | unset | Slack or Teams webhook for run reports |
+| `VELOCAST_QUEUE_URL` | unset | SQS queue for batch jobs (enables `/batch`) |
+| `VELOCAST_BATCH_BUCKET` | unset | S3 bucket for batch inputs and results |
 
 ## Roadmap
 
 - [x] **Phase 1:** ingestion, training with MLflow, FastAPI service, Docker, CI
 - [x] **Phase 2:** data validation, weekly Prefect retraining, evaluation gate, approved promotion and rollback in GitHub Actions, hot reload in the API, model regression check on PRs
-- [ ] **Phase 3:** EKS with Terraform, SQS batch path scaled by KEDA, EKS Pod Identity, ArgoCD
+- [x] **Phase 3:** EKS with Terraform, SQS batch path scaled by KEDA from zero, EKS Pod Identity, GitOps with ArgoCD, deploy through GitHub OIDC
 - [ ] **Phase 4:** Prometheus and Grafana dashboards, prediction logging to S3, drift checks
 - [ ] **Phase 5:** Spot nodes, scale to zero, cost per 1,000 predictions before and after
 

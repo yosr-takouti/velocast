@@ -12,3 +12,4 @@ artifacts/
 mlruns/
 mlflow.db
 *.pkl
+infra/terraform/.terraform/

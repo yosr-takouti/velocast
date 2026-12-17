@@ -1,0 +1,70 @@
+# Batch worker. Same image as the API, different command. KEDA owns the
+# replica count (see keda.yaml): 0 when the queue is empty, up to 10 under load.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: velocast-worker
+  labels:
+    app.kubernetes.io/name: velocast-worker
+spec:
+  # No replicas field: KEDA owns the count, and ArgoCD ignores it.
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: velocast-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: velocast-worker
+    spec:
+      serviceAccountName: velocast-worker
+      # Pod Identity injects its own token; the Kubernetes API token is not needed.
+      automountServiceAccountToken: false
+      # The worker finishes its current job on SIGTERM. A job is capped at
+      # the queue's 300 s visibility window, so this leaves room for one.
+      terminationGracePeriodSeconds: 330
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: velocast-api
+          command: ["velocast-worker"]
+          envFrom:
+            - configMapRef:
+                name: velocast-aws
+          env:
+            - name: MLFLOW_TRACKING_URI
+              value: http://velocast-mlflow:5000
+            - name: VELOCAST_MODEL_ALIAS
+              value: champion
+            - name: VELOCAST_RELOAD_SECONDS
+              value: "60"
+            - name: HOME
+              value: /tmp
+          # The worker touches /tmp/heartbeat on every poll and after every job;
+          # a file older than 10 minutes means the loop is stuck.
+          livenessProbe:
+            exec:
+              command: ["sh", "-c", "test -n \"$(find /tmp/heartbeat -mmin -10)\""]
+            initialDelaySeconds: 60
+            periodSeconds: 60
+          resources:
+            requests:
+              cpu: 500m
+              memory: 768Mi
+            limits:
+              memory: 1536Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

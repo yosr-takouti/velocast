@@ -1,0 +1,52 @@
+name: infra
+
+# Static checks on the infrastructure code: nothing here touches AWS.
+
+on:
+  pull_request:
+    paths:
+      - "infra/**"
+      - "deploy/**"
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - "deploy/**"
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render the overlay
+        run: kubectl kustomize deploy/overlays/aws > rendered.yaml
+      - name: Validate against Kubernetes and CRD schemas
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work ghcr.io/yannh/kubeconform:latest \
+            -strict -summary \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            rendered.yaml deploy/argocd/apps/*.yaml
+
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "checkov==3.4.15" # pinned: new Checkov releases add checks
+      - name: Checkov (Terraform and Kubernetes)
+        run: checkov -d infra/terraform -d deploy --framework terraform kubernetes --config-file .checkov.yaml

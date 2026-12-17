@@ -1,0 +1,41 @@
+# Event-driven scaling of the batch worker on SQS queue depth.
+#
+# KEDA reads ApproximateNumberOfMessages (+ in-flight) and asks for
+# ceil(messages / queueLength) workers, between 0 and 10. The KEDA operator
+# gets its AWS credentials through EKS Pod Identity (role "keda" in
+# Terraform), which only allows sqs:GetQueueAttributes on this queue.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: velocast-aws
+spec:
+  podIdentity:
+    provider: aws
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: velocast-worker
+spec:
+  scaleTargetRef:
+    name: velocast-worker
+  minReplicaCount: 0
+  maxReplicaCount: 10
+  pollingInterval: 15
+  cooldownPeriod: 120
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: 120
+  triggers:
+    - type: aws-sqs-queue
+      authenticationRef:
+        name: velocast-aws
+      metadata:
+        # Read from the worker container's environment (ConfigMap
+        # velocast-aws, written by Terraform), so no URL is committed.
+        queueURLFromEnv: VELOCAST_QUEUE_URL
+        queueLength: "5"
+        activationQueueLength: "0"
+        awsRegion: ca-central-1

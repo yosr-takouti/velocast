@@ -1,0 +1,98 @@
+name: deploy
+
+# GitOps delivery. On every merge to main that changes the application:
+#   1. build the api, trainer and mlflow images, tagged with the commit SHA
+#   2. push them to ECR (OIDC role, no stored AWS keys)
+#   3. commit the new tags to deploy/overlays/aws/kustomization.yaml
+# ArgoCD notices the commit and rolls the new images out on EKS. Rolling back
+# a release is a `git revert` of that commit.
+#
+# Repository variables (Settings > Secrets and variables > Actions > Variables):
+#   AWS_DEPLOY_ROLE_ARN   terraform output github_deploy_role_arn
+#   ECR_REGISTRY          terraform output ecr_registry
+#   AWS_REGION            ca-central-1
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "service/**"
+      - "Dockerfile"
+      - "pyproject.toml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      MLFLOW_DISABLE_TELEMETRY: "true"
+      DO_NOT_TRACK: "true"
+      PREFECT_SERVER_ANALYTICS_ENABLED: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e ".[train,serve,orchestrate,dev]"
+      - run: pytest -q
+
+  images:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [api, trainer, mlflow]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: ${{ matrix.target }}
+          push: true
+          tags: ${{ vars.ECR_REGISTRY }}/velocast/${{ matrix.target }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
+
+  release:
+    needs: images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Point the overlay at the new images
+        env:
+          REGISTRY: ${{ vars.ECR_REGISTRY }}
+          TAG: ${{ github.sha }}
+        run: |
+          file=deploy/overlays/aws/kustomization.yaml
+          for target in api trainer mlflow; do
+            NAME="velocast-$target" REPO="$REGISTRY/velocast/$target" yq -i '
+              (.images[] | select(.name == env(NAME))).newName = env(REPO) |
+              (.images[] | select(.name == env(NAME))).newTag = env(TAG)
+            ' "$file"
+          done
+          git diff --stat
+      - name: Commit
+        env:
+          TAG: ${{ github.sha }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add deploy/overlays/aws/kustomization.yaml
+          git commit -m "deploy: release ${TAG::7}" || { echo "nothing to release"; exit 0; }
+          git push
