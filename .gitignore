@@ -11,5 +11,6 @@ data/processed/
 artifacts/
 mlruns/
 mlflow.db
+monitoring_report.json
 *.pkl
 infra/terraform/.terraform/

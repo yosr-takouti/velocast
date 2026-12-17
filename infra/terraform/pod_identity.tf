@@ -1,10 +1,11 @@
 # EKS Pod Identity: one IAM role per workload, bound to a Kubernetes service
 # account. Each role gets only what that workload needs.
 #
-#   velocast/velocast-api      write batch inputs, read results, send to SQS
-#   velocast/velocast-worker   read/write batch files, consume SQS
+#   velocast/velocast-api      write batch inputs, read results, send to SQS, log predictions
+#   velocast/velocast-worker   read/write batch files, consume SQS, log predictions
 #   velocast/velocast-mlflow   read/write the mlflow/ prefix
-#   velocast/velocast-retrain  read raw data
+#   velocast/velocast-retrain  read raw data, publish the processed hourly table
+#   velocast/velocast-monitor  read prediction logs and actuals, write reports
 #
 # Models are uploaded and downloaded through the MLflow server
 # (--serve-artifacts), so only MLflow itself touches the mlflow/ prefix.
@@ -13,6 +14,11 @@
 locals {
   bucket_arn = aws_s3_bucket.data.arn
 
+  s3_write_predictions = {
+    Effect   = "Allow"
+    Action   = ["s3:PutObject"]
+    Resource = ["${local.bucket_arn}/predictions/*"]
+  }
   s3_list = {
     Effect   = "Allow"
     Action   = ["s3:ListBucket"]
@@ -26,6 +32,7 @@ locals {
 
       statements = [
         local.s3_list,
+        local.s3_write_predictions,
         {
           Effect   = "Allow"
           Action   = ["s3:PutObject", "s3:GetObject"]
@@ -44,6 +51,7 @@ locals {
 
       statements = [
         local.s3_list,
+        local.s3_write_predictions,
         {
           Effect   = "Allow"
           Action   = ["s3:GetObject", "s3:PutObject"]
@@ -82,6 +90,29 @@ locals {
           Effect   = "Allow"
           Action   = ["s3:GetObject"]
           Resource = ["${local.bucket_arn}/raw/*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["s3:PutObject"]
+          Resource = ["${local.bucket_arn}/processed/*"]
+        },
+      ]
+    }
+    monitor = {
+      namespace       = "velocast"
+      service_account = "velocast-monitor"
+
+      statements = [
+        local.s3_list,
+        {
+          Effect   = "Allow"
+          Action   = ["s3:GetObject"]
+          Resource = ["${local.bucket_arn}/predictions/*", "${local.bucket_arn}/processed/*"]
+        },
+        {
+          Effect   = "Allow"
+          Action   = ["s3:PutObject"]
+          Resource = ["${local.bucket_arn}/monitoring/*"]
         },
       ]
     }

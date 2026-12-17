@@ -6,6 +6,7 @@
     POST /predict  hourly departures for one or more (station, hour) pairs
     POST /batch    queue a large job on SQS (up to 50,000 rows), returns 202
     GET  /batch/id status of a queued job, with a download link when done
+    GET  /metrics  Prometheus metrics
 
 When VELOCAST_RELOAD_SECONDS is set, the service checks the registry on that
 interval and swaps in the new @champion without a restart, so a promotion
@@ -28,17 +29,19 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
-from velocast import __version__
+from velocast import __version__, metrics
 from velocast.batch import BatchConfig
 from velocast.batch import clients as batch_clients
 from velocast.batch import status as job_status
 from velocast.batch import submit as submit_job
 from velocast.config import get_settings
 from velocast.model_store import LoadedModel, champion_version, load_model
-from velocast.predict import predict_frame
+from velocast.predict import run_model, to_output
+from velocast.prediction_log import PredictionLogger
 
 MAX_BATCH = 1000  # synchronous /predict
 MAX_BATCH_JOB = 50_000  # queued /batch
@@ -70,8 +73,14 @@ class PredictResponse(BaseModel):
     predictions: list[Prediction]
 
 
-state: dict[str, LoadedModel | None] = {"model": None}
+state: dict = {"model": None, "stations": frozenset(), "logger": None}
 batch_state: dict = {}
+
+
+def _serve(model: LoadedModel) -> None:
+    state["stations"] = metrics.known_stations(model.pipeline)
+    state["model"] = model
+    metrics.set_model_info(model.version, model.source)
 
 
 def refresh_model() -> bool:
@@ -87,7 +96,8 @@ def refresh_model() -> bool:
     if latest is None or (current is not None and current.version == latest):
         return False
     new = load_model(settings)
-    state["model"] = new  # a single reference swap, safe for in-flight requests
+    _serve(new)  # a single reference swap, safe for in-flight requests
+    metrics.MODEL_RELOADS.inc()
     log.info(json.dumps({
         "event": "model_reloaded",
         "from_version": current.version if current else None,
@@ -105,18 +115,22 @@ async def _reload_loop(interval: float) -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     try:
-        state["model"] = load_model(get_settings())
+        _serve(load_model(get_settings()))
         m = state["model"]
         log.info(json.dumps({"event": "model_loaded", "source": m.source, "version": m.version}))
     except FileNotFoundError as exc:
         # Stay up so /health answers; /ready will report not ready.
         log.error(json.dumps({"event": "model_missing", "error": str(exc)}))
 
+    state["logger"] = PredictionLogger.from_env()
     interval = float(os.getenv("VELOCAST_RELOAD_SECONDS", "0"))
     reloader = asyncio.create_task(_reload_loop(interval)) if interval > 0 else None
     yield
     if reloader:
         reloader.cancel()
+    if state["logger"] is not None:
+        state["logger"].close()  # flush what is buffered before the pod exits
+        state["logger"] = None
     state["model"] = None
 
 
@@ -126,10 +140,16 @@ app = FastAPI(title="VeloCast", version=__version__, lifespan=lifespan)
 @app.middleware("http")
 async def access_log(request: Request, call_next):
     request_id = request.headers.get("x-request-id", uuid.uuid4().hex)
+    request.state.request_id = request_id
     start = time.perf_counter()
     response = await call_next(request)
-    latency_ms = (time.perf_counter() - start) * 1000
+    elapsed = time.perf_counter() - start
+    latency_ms = elapsed * 1000
     response.headers["x-request-id"] = request_id
+    route = getattr(request.scope.get("route"), "path", "unmatched")
+    if route != "/metrics":
+        metrics.HTTP_REQUESTS.labels(request.method, route, str(response.status_code)).inc()
+        metrics.HTTP_LATENCY.labels(route).observe(elapsed)
     log.info(json.dumps({
         "event": "request",
         "request_id": request_id,
@@ -139,6 +159,11 @@ async def access_log(request: Request, call_next):
         "latency_ms": round(latency_ms, 2),
     }))
     return response
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics() -> Response:
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.get("/health")
@@ -163,13 +188,19 @@ def model_info() -> dict:
 
 
 @app.post("/predict", response_model=PredictResponse)
-def predict(req: PredictRequest) -> PredictResponse:
+def predict(req: PredictRequest, request: Request) -> PredictResponse:
     m = state["model"]
     if m is None:
         raise HTTPException(status_code=503, detail="model not loaded")
 
     frame = pd.DataFrame([item.model_dump() for item in req.items])
-    out = predict_frame(m.pipeline, frame)
+    t0 = time.perf_counter()
+    x, preds = run_model(m.pipeline, frame)
+    metrics.observe_predictions("online", x, preds, time.perf_counter() - t0, state["stations"])
+    if state["logger"] is not None:
+        state["logger"].log(x, preds, m.version, "online",
+                            getattr(request.state, "request_id", ""))
+    out = to_output(x, preds)
     return PredictResponse(
         model_version=m.version,
         predictions=[Prediction(**row) for row in out.to_dict(orient="records")],
@@ -206,6 +237,7 @@ def submit_batch(req: BatchRequest) -> BatchAccepted:
     cfg, sqs, s3 = _batch()
     rows = pd.DataFrame([item.model_dump() for item in req.items])
     job_id = submit_job(cfg, sqs, s3, rows)
+    metrics.BATCH_SUBMITTED.inc()
     return BatchAccepted(job_id=job_id, status="pending", status_url=f"/batch/{job_id}")
 
 

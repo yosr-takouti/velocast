@@ -32,6 +32,9 @@ spec:
         - name: worker
           image: velocast-api
           command: ["velocast-worker"]
+          ports:
+            - name: metrics
+              containerPort: 9100
           envFrom:
             - configMapRef:
                 name: velocast-aws

@@ -7,8 +7,11 @@ locals {
 # ---------------------------------------------------------------- S3
 # One bucket with prefixes:
 #   raw/                 BIXI trip files and weather
+#   processed/           validated hourly table (actuals for monitoring)
 #   mlflow/              MLflow artifacts (model files)
 #   batch/inputs|results|errors/   batch prediction jobs
+#   predictions/dt=/hour=/         prediction logs (Parquet)
+#   monitoring/          daily drift reports
 
 resource "aws_s3_bucket" "data" {
   bucket        = local.bucket_name
@@ -43,6 +46,21 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
     }
     expiration {
       days = 30
+    }
+  }
+
+  rule {
+    id     = "expire-prediction-logs"
+    status = "Enabled"
+    filter {
+      prefix = "predictions/"
+    }
+    transition {
+      days          = 30
+      storage_class = "STANDARD_IA"
+    }
+    expiration {
+      days = 180
     }
   }
 

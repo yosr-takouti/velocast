@@ -4,6 +4,9 @@
 #   scheduler  serves the weekly retraining flow (Monday 03:00 Montréal time)
 #   api        inference service, follows @champion  http://localhost:8000/docs
 #   trainer    one-off training job (profile "train")
+#   prometheus metrics and alert rules                http://localhost:9090
+#   grafana    dashboards (admin / admin)             http://localhost:3000
+#   pushgateway  receives drift results from velocast-monitor
 #
 #   make data
 #   docker compose up -d --build
@@ -99,11 +102,44 @@ services:
       MLFLOW_TRACKING_URI: http://mlflow:5000
       VELOCAST_MODEL_ALIAS: champion
       VELOCAST_RELOAD_SECONDS: "30"
+      VELOCAST_PREDICTION_LOG_DIR: /logs
+      VELOCAST_PREDICTION_LOG_FLUSH_SECONDS: "30"
     ports:
       - "8000:8000"
+    volumes:
+      - ./data/prediction_logs:/logs
     depends_on:
       mlflow:
         condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  pushgateway:
+    image: prom/pushgateway:v1.11.1
+    ports:
+      - "9091:9091"
+
+  grafana:
+    image: grafana/grafana:12.1.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - prometheus
 
 volumes:
   mlflow-data:

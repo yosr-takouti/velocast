@@ -34,3 +34,8 @@ output "github_deploy_role_arn" {
 output "mlflow_db_endpoint" {
   value = aws_db_instance.mlflow.endpoint
 }
+
+output "grafana_admin_password" {
+  value     = random_password.grafana_admin.result
+  sensitive = true
+}

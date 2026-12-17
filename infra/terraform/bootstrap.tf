@@ -94,3 +94,31 @@ resource "helm_release" "argocd_root" {
 
   depends_on = [helm_release.argocd]
 }
+
+# ---------------------------------------------------------------- monitoring
+# kube-prometheus-stack itself is deployed by ArgoCD; Terraform only creates
+# the namespace and a random Grafana admin password instead of the chart's
+# well-known default.
+
+resource "kubernetes_namespace_v1" "monitoring" {
+  metadata {
+    name = "monitoring"
+  }
+  depends_on = [module.eks]
+}
+
+resource "random_password" "grafana_admin" {
+  length  = 24
+  special = false
+}
+
+resource "kubernetes_secret_v1" "grafana_admin" {
+  metadata {
+    name      = "grafana-admin"
+    namespace = kubernetes_namespace_v1.monitoring.metadata[0].name
+  }
+  data = {
+    admin-user     = "admin"
+    admin-password = random_password.grafana_admin.result
+  }
+}

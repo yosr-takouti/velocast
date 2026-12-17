@@ -25,10 +25,12 @@ import signal
 import time
 from pathlib import Path
 
+from velocast import metrics
 from velocast.batch import BatchConfig, clients, get_parquet, put_parquet
 from velocast.config import Settings, get_settings
 from velocast.model_store import LoadedModel, champion_version, load_model
-from velocast.predict import predict_frame
+from velocast.predict import run_model, to_output
+from velocast.prediction_log import PredictionLogger
 
 log = logging.getLogger("velocast.worker")
 HEARTBEAT = Path(os.getenv("VELOCAST_HEARTBEAT_FILE", "/tmp/heartbeat"))
@@ -43,6 +45,9 @@ class Worker:
         self.wait_seconds = wait_seconds
         self.visibility_timeout = visibility_timeout
         self.model: LoadedModel = load_model(settings)
+        self.stations = metrics.known_stations(self.model.pipeline)
+        metrics.set_model_info(self.model.version, self.model.source)
+        self.logger = PredictionLogger.from_env()
         self._last_check = time.monotonic()
         self.stopping = False
         self.processed = 0
@@ -61,6 +66,9 @@ class Worker:
         if latest and latest != self.model.version:
             old = self.model.version
             self.model = load_model(self.settings)
+            self.stations = metrics.known_stations(self.model.pipeline)
+            metrics.set_model_info(self.model.version, self.model.source)
+            metrics.MODEL_RELOADS.inc()
             log.info(json.dumps({"event": "model_reloaded", "from_version": old,
                                  "to_version": self.model.version}))
 
@@ -72,10 +80,16 @@ class Worker:
         job_id = body["job_id"]
         sent_ms = int(message.get("Attributes", {}).get("SentTimestamp", 0))
         queue_wait_s = round(time.time() - sent_ms / 1000, 2) if sent_ms else None
+        if queue_wait_s is not None:
+            metrics.BATCH_QUEUE_WAIT.observe(max(queue_wait_s, 0))
 
         try:
             rows = get_parquet(self.s3, self.cfg.bucket, body["input_key"])
-            result = predict_frame(self.model.pipeline, rows)
+            t0 = time.perf_counter()
+            x, preds = run_model(self.model.pipeline, rows)
+            metrics.observe_predictions("batch", x, preds, time.perf_counter() - t0,
+                                        self.stations)
+            result = to_output(x, preds)
         except (ValueError, KeyError, TypeError) as exc:
             # The input itself is wrong: retrying will not help.
             self.s3.put_object(
@@ -83,6 +97,7 @@ class Worker:
                 Body=json.dumps({"job_id": job_id, "error": str(exc)}).encode(),
             )
             self._delete(message)
+            metrics.BATCH_JOBS.labels("rejected").inc()
             log.warning(json.dumps({"event": "job_rejected", "job_id": job_id,
                                     "error": str(exc)}))
             return
@@ -91,6 +106,11 @@ class Worker:
         put_parquet(self.s3, self.cfg.bucket, self.cfg.key("results", job_id), result)
         self._delete(message)
         self.processed += 1
+        if self.logger is not None:
+            self.logger.log(x, preds, self.model.version, "batch", job_id)
+        metrics.BATCH_JOBS.labels("done").inc()
+        metrics.BATCH_ROWS.inc(len(result))
+        metrics.BATCH_DURATION.observe(time.perf_counter() - started)
         log.info(json.dumps({
             "event": "job_done",
             "job_id": job_id,
@@ -124,6 +144,7 @@ class Worker:
             try:
                 self.handle(m)
             except Exception as exc:  # noqa: BLE001  leave it for a retry / the DLQ
+                metrics.BATCH_JOBS.labels("failed").inc()
                 log.error(json.dumps({
                     "event": "job_failed",
                     "message_id": m.get("MessageId"),
@@ -140,6 +161,8 @@ class Worker:
         while not self.stopping:
             self.maybe_reload()
             self.poll_once()
+        if self.logger is not None:
+            self.logger.close()
         log.info(json.dumps({"event": "worker_stopped", "processed": self.processed}))
 
     def request_stop(self, *_):
@@ -153,6 +176,9 @@ def main() -> None:
     if cfg is None:
         raise SystemExit("VELOCAST_QUEUE_URL and VELOCAST_BATCH_BUCKET must be set")
     sqs, s3 = clients(cfg)
+    from prometheus_client import start_http_server
+
+    start_http_server(int(os.getenv("VELOCAST_METRICS_PORT", "9100")))
     worker = Worker(cfg, get_settings(), sqs, s3,
                     reload_seconds=float(os.getenv("VELOCAST_RELOAD_SECONDS", "60")))
     signal.signal(signal.SIGTERM, worker.request_stop)
