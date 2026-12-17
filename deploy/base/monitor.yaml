@@ -26,6 +26,14 @@ spec:
             app.kubernetes.io/name: velocast-monitor
         spec:
           serviceAccountName: velocast-monitor
+          # Spot "jobs" pool; backoffLimit retries the job after an interruption.
+          nodeSelector:
+            velocast.io/pool: jobs
+          tolerations:
+            - key: velocast.io/interruptible
+              operator: Equal
+              value: "true"
+              effect: NoSchedule
           automountServiceAccountToken: false
           restartPolicy: Never
           securityContext:

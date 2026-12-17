@@ -64,6 +64,11 @@ spec:
               memory: 128Mi
         kubeStateMetrics:
           enabled: true
+        kube-state-metrics:
+          # Expose Karpenter's node labels so the dashboard can split nodes
+          # by Spot / on-demand and by NodePool.
+          metricLabelsAllowlist:
+            - nodes=[karpenter.sh/capacity-type,karpenter.sh/nodepool,node.kubernetes.io/instance-type]
         nodeExporter:
           enabled: true
   destination:

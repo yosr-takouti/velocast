@@ -23,6 +23,17 @@ spec:
       # The worker finishes its current job on SIGTERM. A job is capped at
       # the queue's 300 s visibility window, so this leaves room for one.
       terminationGracePeriodSeconds: 330
+      # Runs on the Karpenter "jobs" pool: Spot nodes that exist only while
+      # there is work. A Spot interruption gives ~2 minutes; an unfinished
+      # job simply returns to the queue and is redone (results are written
+      # by job id, so a retry is harmless).
+      nodeSelector:
+        velocast.io/pool: jobs
+      tolerations:
+        - key: velocast.io/interruptible
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

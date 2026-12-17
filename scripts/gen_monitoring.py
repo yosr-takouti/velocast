@@ -105,6 +105,32 @@ ALERTS = [
         "summary": "More than 5% of predictions are for stations the model never saw",
         "description": "New stations probably opened: the next retrain will pick them up.",
     },
+    # Cost
+    {
+        "alert": "VelocastJobsOnOnDemand",
+        "expr": (
+            'count(kube_node_labels{label_karpenter_sh_nodepool="jobs", '
+            'label_karpenter_sh_capacity_type="on-demand"}) > 0'
+        ),
+        "for": "1h",
+        "severity": "info",
+        "summary": "Batch nodes fell back to on-demand for over an hour",
+        "description": "No Spot capacity in the allowed types; consider widening the NodePool.",
+    },
+    {
+        "alert": "VelocastIdleNodes",
+        "expr": (
+            'count(kube_node_labels{label_karpenter_sh_nodepool="jobs"}) > 0 '
+            "unless on() sum(increase(velocast_batch_jobs_total[30m])) > 0 "
+            'unless on() count(kube_pod_status_phase{namespace="velocast", phase="Running", '
+            'pod=~"velocast-(retrain|monitor).*"} == 1) > 0'
+        ),
+        "for": "30m",
+        "severity": "warning",
+        "summary": "Batch nodes are up but no job ran for 30 minutes",
+        "description": "No batch job and no retrain or monitor run, yet the Spot pool is "
+                       "still up. Consolidation should have removed it: check Karpenter and KEDA.",
+    },
     # Monitoring of the monitoring
     {
         "alert": "VelocastMonitorStale",
@@ -256,6 +282,20 @@ def dashboard() -> dict:
         panel("Prediction log rows", "timeseries", [(
             "sum by (outcome) (rate(velocast_prediction_log_rows_total[5m]))", "{{outcome}}")],
             0, 44, w=12, unit="rowsps"),
+        row("Cost (OpenCost)", 52),
+        panel("Cluster cost per hour", "stat",
+              [("sum(node_total_hourly_cost)", "USD/h")], 0, 53, w=6,
+              fieldConfig={"defaults": {"unit": "currencyUSD", "decimals": 3}, "overrides": []}),
+        panel("Cost per 1,000 predictions (last hour)", "stat", [(
+            "sum(node_total_hourly_cost) / clamp_min(sum(rate(velocast_predictions_total[1h])) * 3.6, 1e-9)",  # noqa: E501
+            "USD")], 6, 53, w=6,
+            fieldConfig={"defaults": {"unit": "currencyUSD", "decimals": 5}, "overrides": []}),
+        panel("Nodes by capacity type", "timeseries", [(
+            "count by (label_karpenter_sh_capacity_type) (kube_node_labels)",
+            "{{label_karpenter_sh_capacity_type}}")], 12, 53, w=6, unit="short"),
+        panel("Hourly cost by node pool", "timeseries", [(
+            "sum by (label_karpenter_sh_nodepool) (node_total_hourly_cost * on(node) group_left(label_karpenter_sh_nodepool) kube_node_labels)",  # noqa: E501
+            "{{label_karpenter_sh_nodepool}}")], 18, 53, w=6, unit="currencyUSD"),
     ]
     return {
         "uid": "velocast-overview",

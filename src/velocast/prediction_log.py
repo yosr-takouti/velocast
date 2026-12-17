@@ -53,6 +53,7 @@ class LocalSink:
         base = self.root / prefix
         if not base.exists():
             return []
+        # POSIX keys on every OS, like S3 ("predictions/dt=.../part.parquet")
         return [p.relative_to(self.root).as_posix() for p in base.rglob("*.parquet")]
 
     def read(self, key: str) -> bytes:

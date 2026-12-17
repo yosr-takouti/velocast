@@ -85,6 +85,27 @@ spec:
       annotations:
         summary: More than 5% of predictions are for stations the model never saw
         description: 'New stations probably opened: the next retrain will pick them up.'
+    - alert: VelocastJobsOnOnDemand
+      expr: count(kube_node_labels{label_karpenter_sh_nodepool="jobs", label_karpenter_sh_capacity_type="on-demand"}) > 0
+      for: 1h
+      labels:
+        severity: info
+        service: velocast
+      annotations:
+        summary: Batch nodes fell back to on-demand for over an hour
+        description: No Spot capacity in the allowed types; consider widening the NodePool.
+    - alert: VelocastIdleNodes
+      expr: count(kube_node_labels{label_karpenter_sh_nodepool="jobs"}) > 0 unless on() sum(increase(velocast_batch_jobs_total[30m]))
+        > 0 unless on() count(kube_pod_status_phase{namespace="velocast", phase="Running", pod=~"velocast-(retrain|monitor).*"}
+        == 1) > 0
+      for: 30m
+      labels:
+        severity: warning
+        service: velocast
+      annotations:
+        summary: Batch nodes are up but no job ran for 30 minutes
+        description: 'No batch job and no retrain or monitor run, yet the Spot pool is still up. Consolidation should have
+          removed it: check Karpenter and KEDA.'
     - alert: VelocastMonitorStale
       expr: time() - velocast_monitor_last_success_timestamp_seconds > 2 * 86400
       for: 0m

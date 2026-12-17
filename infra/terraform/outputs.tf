@@ -39,3 +39,19 @@ output "grafana_admin_password" {
   value     = random_password.grafana_admin.result
   sensitive = true
 }
+
+output "region" {
+  value = var.region
+}
+
+output "system_node_group_name" {
+  value = split(":", module.eks.eks_managed_node_groups["system"].node_group_id)[1]
+}
+
+output "mlflow_db_identifier" {
+  value = aws_db_instance.mlflow.identifier
+}
+
+output "karpenter_node_role" {
+  value = module.karpenter.node_iam_role_name
+}

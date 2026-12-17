@@ -33,6 +33,7 @@ velocast-validate = "velocast.validate:main"
 velocast-promote = "velocast.registry:main"
 velocast-worker = "velocast.worker:main"
 velocast-monitor = "velocast.monitoring:main"
+velocast-cost = "velocast.cost:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

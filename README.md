@@ -127,7 +127,7 @@ The API checks the registry every `VELOCAST_RELOAD_SECONDS` and swaps in the new
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci` | every push and PR | lint, 50 tests, checks generated alerts and dashboard, builds the Docker images |
+| `ci` | every push and PR | lint, 58 tests, checks generated alerts and dashboard, builds the Docker images |
 | `model-check` | PRs touching model code | retrains on the fixed sample and fails if RMSE or MAE are more than 5% worse than `ci/reference_metrics.json` |
 | `promote-model` | manual, with approval | promotes or rolls back `@champion` |
 | `retrain-now` | manual | starts an extra run of the Prefect deployment |
@@ -211,9 +211,9 @@ kubectl -n velocast get deploy velocast-worker -w    # watch 0 -> 10 -> 0
 
 ### Cost and teardown
 
-Rough on-demand prices in ca-central-1 at the time of writing, to check against the AWS pricing pages: the EKS control plane is about 0.10 USD an hour, two t3.medium nodes about 0.10, the NAT gateway about 0.05 plus traffic, and RDS db.t4g.micro about 0.02. That is roughly **0.27 USD an hour, or 6.50 a day** with the cluster idle. Workers cost nothing when the queue is empty.
+With the phase 3 setup the idle environment costs about **6.25 USD a day**; phase 5 brings that to 5.20, or 2.54 asleep (details in the Cost section below).
 
-**Run `make tf-destroy` at the end of every session.** Phase 5 adds Spot nodes and measures the real numbers.
+**Run `make sleep` or `make tf-destroy` at the end of every session.**
 
 ### Infra CI
 
@@ -284,6 +284,56 @@ terraform -chdir=infra/terraform output -raw grafana_admin_password
 kubectl -n velocast create job --from=cronjob/velocast-monitor monitor-now
 ```
 
+## Cost (phase 5)
+
+### What changed
+
+| Change | Where | Effect |
+|---|---|---|
+| **Karpenter** with a Spot-first `jobs` NodePool | `infra/terraform/karpenter.tf`, `deploy/platform/karpenter` | batch workers, retrain and monitor jobs get Spot nodes only while they run; nodes are removed one minute after they empty, so the pool sits at **zero nodes** between jobs |
+| Many instance types (c and m, generation 6+, large to 2xlarge) | `nodepools.yaml` | more Spot pools, fewer interruptions, automatic on-demand fallback |
+| Spot interruption handling | Karpenter interruption queue + idempotent worker | a 2-minute notice drains the node; an unfinished job returns to SQS and is redone, and since results are written by job id a retry is harmless |
+| `burst` NodePool | `nodepools.yaml` | on-demand nodes only for API peaks that do not fit on the system nodes |
+| **NAT instance** (fck-nat on t4g.nano) instead of the managed NAT gateway | `network.tf`, `nat_mode = "instance"` | about 0.006 USD an hour instead of 0.05; switch back with `nat_mode = "gateway"` |
+| **Sleep mode** | `scripts/env.sh`, `make sleep` / `make wake` | Karpenter nodes removed, system nodes to 0, RDS stopped; back in 5 to 10 minutes |
+| **OpenCost** + dashboard row | `deploy/argocd/apps/platform.yaml` | live cluster cost per hour, cost by NodePool, Spot vs on-demand nodes, and live **cost per 1,000 predictions** |
+| Two cost alerts | `scripts/gen_monitoring.py` | batch nodes stuck on on-demand for an hour; Spot nodes up for 30 minutes with no work |
+
+### Cost per 1,000 predictions, before and after
+
+`scripts/benchmark.py` measured the model on one vCPU: **110,555 batch rows per second** and 73 single-row API requests per second (p50 13.8 ms). `velocast-cost` combines that with AWS prices for ca-central-1 (`infra/cost/prices.json`, gathered December 2026) for three traffic levels. "Before" is the phase 3 platform: a fixed on-demand node group that has to be sized for the daily peak, and a managed NAT gateway.
+
+| Traffic per day | Before: per day | After: per day | Before: per 1k | After: per 1k | Saving |
+|---|---|---|---|---|---|
+| Pilot: 10k online + nightly forecast of 1,000 stations x 7 days | $6.25 | $5.20 | $0.03514 | $0.02922 | 17% |
+| City: 1M online + 5M batch | $6.25 | $5.20 | $0.00104 | $0.00087 | 17% |
+| Large: 20M online + 200M batch | $16.28 | $9.78 | $0.00007 | $0.00004 | 40% |
+
+Full breakdown in `ci/cost_report.md`. Regenerate with `make benchmark cost` after a model or price change.
+
+What the numbers say:
+
+- **Inference itself is almost free.** A nightly forecast for 1,000 stations over 7 days is 168,000 rows: about 1.5 seconds of one vCPU. Even 200 million batch rows a day need well under an hour of a Spot node. Spot saves around 65% on that compute, but at small volumes that is cents.
+- **Fixed platform costs dominate** until traffic is large: the EKS control plane, two always-on system nodes, NAT and RDS are over 95% of the bill for the pilot and city cases. Replacing the NAT gateway is the biggest single saving there.
+- **At large volume, autoscaling is what matters.** Without an autoscaler, the phase 3 node group has to hold the peak all day (11 nodes). With Karpenter, peak API capacity exists only during peak hours and batch runs on Spot, which cuts the daily bill by 40%.
+
+### When nobody is using it
+
+| State | Per day | Per 30 days |
+|---|---|---|
+| running, no traffic | $5.20 | $156 |
+| asleep (`make sleep`) | $2.54 | $76 |
+| destroyed (`make tf-destroy`) | $0 | $0 |
+
+Asleep, the EKS control plane is most of what is left; for breaks longer than a few days, destroy and recreate.
+
+### Considered and not done
+
+- **Aurora Serverless v2 with scale to zero** for MLflow's database: the API and workers check the registry every 30 to 60 seconds for a new champion, which would keep it awake. db.t4g.micro at about 13 USD a month is cheaper than fighting that.
+- **Interface VPC endpoints** for ECR, SQS and STS instead of NAT: at about 0.01 USD an hour each, per AZ, they would cost more than the NAT instance.
+- **Graviton (arm64) nodes**: about 20% cheaper, but needs multi-architecture images for the API, trainer and MLflow. A good next step.
+- **Savings Plans or Reserved Instances** for the two system nodes: worth it only for an environment that runs all year.
+
 ## Training details
 
 - **Split:** the last 4 weeks are held out. Nothing from that period is seen during fitting.
@@ -338,7 +388,7 @@ Local API latency for one prediction, measured with 200 sequential requests: p50
 - [x] **Phase 2:** data validation, weekly Prefect retraining, evaluation gate, approved promotion and rollback in GitHub Actions, hot reload in the API, model regression check on PRs
 - [x] **Phase 3:** EKS with Terraform, SQS batch path scaled by KEDA from zero, EKS Pod Identity, GitOps with ArgoCD, deploy through GitHub OIDC
 - [x] **Phase 4:** Prometheus metrics, Grafana dashboard, 10 alert rules, prediction logging to S3, daily drift (PSI) and live accuracy checks
-- [ ] **Phase 5:** Spot nodes, scale to zero, cost per 1,000 predictions before and after
+- [x] **Phase 5:** Karpenter with Spot from zero, NAT instance, sleep mode, OpenCost, measured throughput and cost per 1,000 predictions before and after
 
 ## Data licence
 
