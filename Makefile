@@ -1,6 +1,6 @@
 TF := terraform -chdir=infra/terraform
 
-.PHONY: tf-init tf-plan tf-apply tf-destroy kubeconfig upload-data argocd-ui api-forward install data ingest validate train retrain promote rollback monitor model-check serve test up train-docker down clean
+.PHONY: sleep wake cost benchmark tf-init tf-plan tf-apply tf-destroy kubeconfig upload-data argocd-ui api-forward install data ingest validate train retrain promote rollback monitor model-check serve test up train-docker down clean
 
 export MLFLOW_DISABLE_TELEMETRY=true
 export DO_NOT_TRACK=true
@@ -87,3 +87,18 @@ argocd-ui:
 
 api-forward:
 	kubectl -n velocast port-forward svc/velocast-api 8000:80
+
+# ---------------------------------------------------------------- cost (phase 5)
+
+# Pause the environment (nodes to 0, RDS stopped) and resume it
+sleep:
+	scripts/env.sh sleep
+
+wake:
+	scripts/env.sh wake
+
+benchmark:
+	OMP_NUM_THREADS=1 python scripts/benchmark.py
+
+cost:
+	velocast-cost --out ci/cost_report.md

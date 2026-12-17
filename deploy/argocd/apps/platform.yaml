@@ -1,0 +1,71 @@
+# Karpenter NodePools and EC2NodeClass. Karpenter itself (and its CRDs) is
+# installed by Terraform, since it needs values only Terraform knows.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: karpenter-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/yosr-takouti/velocast.git
+    targetRevision: main
+    path: deploy/platform/karpenter
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+---
+# OpenCost: live cost per node and per workload, read by Prometheus and
+# shown on the VeloCast dashboard (cost per hour, cost per 1,000 predictions).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: opencost
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://opencost.github.io/opencost-helm-chart
+    chart: opencost
+    # Pin an exact version once one has been tested on the cluster.
+    targetRevision: ">=2.0.0 <3.0.0"
+    helm:
+      valuesObject:
+        opencost:
+          exporter:
+            defaultClusterId: velocast
+            resources:
+              requests:
+                cpu: 50m
+                memory: 128Mi
+          prometheus:
+            internal:
+              enabled: true
+              serviceName: kube-prometheus-stack-prometheus
+              namespaceName: monitoring
+              port: 9090
+          metrics:
+            serviceMonitor:
+              enabled: true
+          ui:
+            enabled: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: opencost
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

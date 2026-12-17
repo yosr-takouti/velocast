@@ -31,8 +31,13 @@ module "eks" {
     }
   }
 
+  # Lets Karpenter find the security group for the nodes it launches.
+  node_security_group_tags = {
+    "karpenter.sh/discovery" = var.project
+  }
+
   eks_managed_node_groups = {
-    default = {
+    system = {
       instance_types = var.node_instance_types
       capacity_type  = var.node_capacity_type
       min_size       = var.node_min_size
@@ -40,7 +45,8 @@ module "eks" {
       desired_size   = var.node_desired_size
 
       labels = {
-        workload = "general"
+        workload                  = "system"
+        "karpenter.sh/controller" = "true"
       }
     }
   }

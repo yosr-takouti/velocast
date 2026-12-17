@@ -1,0 +1,8 @@
+{
+  "machine": "x86_64",
+  "threads": "1",
+  "batch_rows_per_second_per_vcpu": 110555,
+  "online_single_row_p50_ms": 13.75,
+  "online_single_row_p95_ms": 20.39,
+  "online_requests_per_second_per_vcpu": 73
+}

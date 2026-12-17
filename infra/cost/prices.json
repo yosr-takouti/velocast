@@ -1,0 +1,21 @@
+{
+  "_note": "On-demand and typical Spot prices in USD per hour, ca-central-1, gathered in December 2026. Spot prices move: refresh them before quoting numbers.",
+  "region": "ca-central-1",
+  "as_of": "2026-12",
+  "eks_control_plane": 0.10,
+  "nat_gateway": 0.050,
+  "nat_instance_t4g_nano": 0.0058,
+  "rds_db_t4g_micro": 0.0178,
+  "instances": {
+    "t3.medium": {"vcpu": 2, "allocatable_vcpu": 1.93, "on_demand": 0.0464, "spot": 0.0158},
+    "c6a.large": {"vcpu": 2, "allocatable_vcpu": 1.93, "on_demand": 0.0837, "spot": 0.0291},
+    "m6a.large": {"vcpu": 2, "allocatable_vcpu": 1.93, "on_demand": 0.0963, "spot": 0.0386}
+  },
+  "sources": {
+    "eks_control_plane": "https://aws.amazon.com/eks/pricing/",
+    "nat_gateway": "https://aws.amazon.com/vpc/pricing/ (0.045 in us-east-1; 0.050 used for ca-central-1, check the page for your region)",
+    "nat_instance_t4g_nano": "priced as t3.nano on-demand (upper bound for t4g.nano), https://www.doit.com/compute/spot/ca-central-1/t3.xlarge",
+    "rds_db_t4g_micro": "about 13 USD a month single-AZ PostgreSQL, https://www.bytebase.com/dbcost/rds/instance/db.t4g.micro/",
+    "instances": "https://www.doit.com/compute/spot/ca-central-1/t3.medium, https://www.doit.com/compute/spot/ca-central-1/c6a.large, https://www.doit.com/compute/spot/ca-central-1/m6a.large"
+  }
+}

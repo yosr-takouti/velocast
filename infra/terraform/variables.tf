@@ -46,14 +46,15 @@ variable "node_capacity_type" {
   default     = "ON_DEMAND"
 }
 
+# min 0 so `make sleep` can scale the system nodes down to nothing.
 variable "node_min_size" {
   type    = number
-  default = 2
+  default = 0
 }
 
 variable "node_max_size" {
   type    = number
-  default = 4
+  default = 3
 }
 
 variable "node_desired_size" {
@@ -82,4 +83,21 @@ variable "argocd_apps_chart_version" {
   description = "argocd-apps Helm chart version"
   type        = string
   default     = null
+}
+
+variable "karpenter_version" {
+  description = "Karpenter Helm chart version (OCI charts need an explicit version)"
+  type        = string
+  default     = "1.8.1"
+}
+
+variable "nat_mode" {
+  description = "gateway: managed NAT gateway. instance: fck-nat on a t4g.nano, about 90% cheaper"
+  type        = string
+  default     = "instance"
+
+  validation {
+    condition     = contains(["gateway", "instance"], var.nat_mode)
+    error_message = "nat_mode must be \"gateway\" or \"instance\"."
+  }
 }
