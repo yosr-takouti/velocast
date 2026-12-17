@@ -6,6 +6,7 @@
 #   velocast/velocast-mlflow   read/write the mlflow/ prefix
 #   velocast/velocast-retrain  read raw data, publish the processed hourly table
 #   velocast/velocast-monitor  read prediction logs and actuals, write reports
+#   velocast/velocast-fetch    read and write raw/ (new BIXI files and the manifest)
 #
 # Models are uploaded and downloaded through the MLflow server
 # (--serve-artifacts), so only MLflow itself touches the mlflow/ prefix.
@@ -113,6 +114,19 @@ locals {
           Effect   = "Allow"
           Action   = ["s3:PutObject"]
           Resource = ["${local.bucket_arn}/monitoring/*"]
+        },
+      ]
+    }
+    fetch = {
+      namespace       = "velocast"
+      service_account = "velocast-fetch"
+
+      statements = [
+        local.s3_list,
+        {
+          Effect   = "Allow"
+          Action   = ["s3:GetObject", "s3:PutObject"]
+          Resource = ["${local.bucket_arn}/raw/*"]
         },
       ]
     }

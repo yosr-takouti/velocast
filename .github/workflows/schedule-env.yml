@@ -1,0 +1,61 @@
+name: schedule-env
+
+# Office hours for the AWS environment, so nobody pays for a forgotten night.
+#   sleep: every day at 23:00 Montréal time (04:00 UTC)
+#   wake:  Monday to Friday at 08:00 Montréal time (13:00 UTC)
+# Times are UTC and do not follow daylight saving: in summer they land one
+# hour later in Montréal. Run the workflow by hand to sleep or wake now.
+#
+# Repository variables: AWS_OPS_ROLE_ARN, VELOCAST_CLUSTER, VELOCAST_NODEGROUP,
+# VELOCAST_DB_ID, AWS_REGION (all from `terraform output`).
+# Set ENV_SCHEDULE_ENABLED to "false" to pause the schedule.
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+    - cron: "0 13 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [sleep, wake, status]
+        default: status
+
+concurrency:
+  group: environment-power
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  power:
+    if: github.event_name == 'workflow_dispatch' || vars.ENV_SCHEDULE_ENABLED != 'false'
+    runs-on: ubuntu-latest
+    env:
+      VELOCAST_REGION: ${{ vars.AWS_REGION }}
+      VELOCAST_CLUSTER: ${{ vars.VELOCAST_CLUSTER }}
+      VELOCAST_NODEGROUP: ${{ vars.VELOCAST_NODEGROUP }}
+      VELOCAST_DB_ID: ${{ vars.VELOCAST_DB_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick the action
+        id: pick
+        env:
+          SCHEDULE: ${{ github.event.schedule }}
+          INPUT: ${{ inputs.action }}
+        run: |
+          if [ -n "$INPUT" ]; then echo "action=$INPUT" >> "$GITHUB_OUTPUT"
+          elif [ "$SCHEDULE" = "0 4 * * *" ]; then echo "action=sleep" >> "$GITHUB_OUTPUT"
+          else echo "action=wake" >> "$GITHUB_OUTPUT"; fi
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_OPS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: aws eks update-kubeconfig --region "$VELOCAST_REGION" --name "$VELOCAST_CLUSTER"
+      - name: Run
+        run: scripts/env.sh "${{ steps.pick.outputs.action }}"
+      - name: Summary
+        if: always()
+        run: echo "Environment action **${{ steps.pick.outputs.action }}** finished with status ${{ job.status }}." >> "$GITHUB_STEP_SUMMARY"

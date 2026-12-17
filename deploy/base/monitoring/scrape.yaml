@@ -7,6 +7,9 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: velocast-api
+  # Lets the canary analysis tell new pods from old ones.
+  podTargetLabels:
+    - rollouts-pod-template-hash
   endpoints:
     - port: http
       path: /metrics
@@ -24,3 +27,16 @@ spec:
   podMetricsEndpoints:
     - port: metrics
       interval: 15s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: velocast-autopilot
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: velocast-autopilot
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s

@@ -1,0 +1,54 @@
+name: refresh-prices
+
+# Every Monday: fetch current on-demand and Spot prices, rebuild the cost
+# report, and open a pull request if anything moved.
+
+on:
+  schedule:
+    - cron: "17 10 * * 1"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e .
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_OPS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Refresh prices
+        id: refresh
+        run: |
+          python scripts/refresh_prices.py | tee changes.txt
+          velocast-cost --out ci/cost_report.md
+          {
+            echo "summary<<EOF"
+            cat changes.txt
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          branch: chore/refresh-prices
+          commit-message: "chore: refresh AWS prices and cost report"
+          title: "Refresh AWS prices and cost report"
+          body: |
+            Weekly price refresh from the AWS Price List API and the Spot price history.
+
+            ```
+            ${{ steps.refresh.outputs.summary }}
+            ```
+          labels: cost
+          add-paths: |
+            infra/cost/prices.json
+            ci/cost_report.md

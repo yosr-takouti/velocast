@@ -1,6 +1,6 @@
 TF := terraform -chdir=infra/terraform
 
-.PHONY: sleep wake cost benchmark tf-init tf-plan tf-apply tf-destroy kubeconfig upload-data argocd-ui api-forward install data ingest validate train retrain promote rollback monitor model-check serve test up train-docker down clean
+.PHONY: fetch prices sleep wake cost benchmark tf-init tf-plan tf-apply tf-destroy kubeconfig upload-data argocd-ui api-forward install data ingest validate train retrain promote rollback monitor model-check serve test up train-docker down clean
 
 export MLFLOW_DISABLE_TELEMETRY=true
 export DO_NOT_TRACK=true
@@ -102,3 +102,13 @@ benchmark:
 
 cost:
 	velocast-cost --out ci/cost_report.md
+
+# ---------------------------------------------------------------- automation
+
+# Check the open data portal for new BIXI files (no upload)
+fetch:
+	velocast-fetch --dry-run
+
+# Refresh AWS prices and the cost report (needs AWS credentials)
+prices:
+	python scripts/refresh_prices.py && velocast-cost --out ci/cost_report.md

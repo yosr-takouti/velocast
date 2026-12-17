@@ -101,3 +101,21 @@ variable "nat_mode" {
     error_message = "nat_mode must be \"gateway\" or \"instance\"."
   }
 }
+
+variable "budget_email" {
+  description = "Where AWS Budgets sends alerts. Leave null to skip the budget."
+  type        = string
+  default     = null
+}
+
+variable "budget_monthly_usd" {
+  description = "Monthly budget; alerts at 80% spent and at 100% forecast"
+  type        = number
+  default     = 100
+}
+
+variable "tf_state_bucket" {
+  description = "S3 bucket of the remote state (backend.tf), so PR plans can read it"
+  type        = string
+  default     = null
+}

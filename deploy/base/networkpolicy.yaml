@@ -40,7 +40,7 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/name
                 operator: In
-                values: [velocast-api, velocast-worker, velocast-retrain, velocast-monitor]
+                values: [velocast-api, velocast-worker, velocast-retrain, velocast-monitor, velocast-autopilot]
       ports:
         - port: 5000
           protocol: TCP

@@ -1,5 +1,11 @@
-apiVersion: apps/v1
-kind: Deployment
+# A Rollout instead of a Deployment: every new image or config goes out as
+# a canary. Argo Rollouts sends part of the pods to the new version, checks
+# its error rate, latency and model status in Prometheus, and continues only
+# if they are healthy. A failed check aborts and rolls back on its own.
+# Without a service mesh, the split follows the pod count, so with 2 pods
+# the first step is closer to 50% than 25%.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
 metadata:
   name: velocast-api
   labels:
@@ -8,10 +14,28 @@ spec:
   # No replicas field: the HPA below owns the count.
   revisionHistoryLimit: 5
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
+    canary:
       maxUnavailable: 0
       maxSurge: 1
+      steps:
+        - setWeight: 25
+        - analysis:
+            templates:
+              - templateName: velocast-api-canary
+            args:
+              - name: canary-hash
+                valueFrom:
+                  podTemplateHashValue: Latest
+        - setWeight: 50
+        - pause:
+            duration: 5m
+        - analysis:
+            templates:
+              - templateName: velocast-api-canary
+            args:
+              - name: canary-hash
+                valueFrom:
+                  podTemplateHashValue: Latest
   selector:
     matchLabels:
       app.kubernetes.io/name: velocast-api
@@ -110,8 +134,8 @@ metadata:
   name: velocast-api
 spec:
   scaleTargetRef:
-    apiVersion: apps/v1
-    kind: Deployment
+    apiVersion: argoproj.io/v1alpha1
+    kind: Rollout
     name: velocast-api
   minReplicas: 2
   maxReplicas: 6

@@ -69,3 +69,42 @@ spec:
       selfHeal: true
     syncOptions:
       - CreateNamespace=true
+---
+# Argo Rollouts: canary releases for the API (deploy/base/api.yaml).
+#   kubectl argo rollouts get rollout velocast-api -n velocast --watch
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-rollouts
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://argoproj.github.io/argo-helm
+    chart: argo-rollouts
+    # Pin an exact version once one has been tested on the cluster.
+    targetRevision: ">=2.37.0 <3.0.0"
+    helm:
+      valuesObject:
+        controller:
+          replicas: 1
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+        dashboard:
+          enabled: false
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-rollouts
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
