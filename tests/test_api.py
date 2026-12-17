@@ -58,3 +58,26 @@ def test_validation_errors(client):
     assert client.post("/predict", json={"items": []}).status_code == 422
     assert client.post("/predict", json={"items": [item(temperature=90)]}).status_code == 422
     assert client.post("/predict", json={"items": [item(precipitation=-1)]}).status_code == 422
+
+
+def test_hot_reload_follows_the_champion_alias(client, trained_env):
+    import mlflow
+    from mlflow import MlflowClient
+
+    from service.app import refresh_model
+
+    mlflow.set_tracking_uri(trained_env["MLFLOW_TRACKING_URI"])
+    mc = MlflowClient()
+    name = "velocast-demand"
+    original = mc.get_model_version_by_alias(name, "champion")
+    new = mc.create_model_version(name, source=original.source, run_id=original.run_id)
+
+    assert refresh_model() is False  # nothing changed yet
+    mc.set_registered_model_alias(name, "champion", new.version)
+    assert refresh_model() is True
+    assert client.get("/model").json()["version"] == str(new.version)
+    assert client.post("/predict", json={"items": [item()]}).status_code == 200
+
+    mc.set_registered_model_alias(name, "champion", original.version)
+    assert refresh_model() is True
+    assert client.get("/model").json()["version"] == str(original.version)

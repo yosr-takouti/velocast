@@ -1,0 +1,70 @@
+name: promote-model
+
+# Manual promotion or rollback of the production model.
+#
+# The job runs in the "production" GitHub environment. Add required reviewers
+# to that environment (Settings > Environments > production) and nobody can
+# move @champion without an approval, which is recorded on the run.
+#
+# Secrets (set on the production environment):
+#   MLFLOW_TRACKING_URI        e.g. https://mlflow.example.com
+#   MLFLOW_TRACKING_USERNAME   optional, if the server uses basic auth
+#   MLFLOW_TRACKING_PASSWORD   optional
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "promote or rollback"
+        type: choice
+        options: [promote, rollback]
+        default: promote
+      version:
+        description: "Version to promote (empty = current @challenger)"
+        required: false
+        default: ""
+      force:
+        description: "Promote even if the evaluation gate fails"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Only show what would happen"
+        type: boolean
+        default: false
+
+concurrency:
+  group: promote-model
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+      MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+      MLFLOW_DISABLE_TELEMETRY: "true"
+      DO_NOT_TRACK: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # Only the MLflow client is needed: promotion reads the evaluation tags
+      # written at training time and never touches the data.
+      - run: pip install -e ".[serve]"
+      - name: Run
+        env:
+          ACTION: ${{ inputs.action }}
+          VERSION: ${{ inputs.version }}
+          FORCE: ${{ inputs.force }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=()
+          if [ "$ACTION" = "rollback" ]; then args+=(--rollback); fi
+          if [ -n "$VERSION" ]; then args+=(--version "$VERSION"); fi
+          if [ "$FORCE" = "true" ]; then args+=(--force); fi
+          if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
+          velocast-promote --fail-on-reject "${args[@]}"

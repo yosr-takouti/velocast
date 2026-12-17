@@ -1,10 +1,11 @@
-.PHONY: install data ingest train serve test up train-docker down clean
+.PHONY: install data ingest validate train retrain promote rollback model-check serve test up train-docker down clean
 
 export MLFLOW_DISABLE_TELEMETRY=true
 export DO_NOT_TRACK=true
+export PREFECT_SERVER_ANALYTICS_ENABLED=false
 
 install:
-	pip install -e ".[train,serve,dev]"
+	pip install -e ".[train,serve,orchestrate,dev]"
 
 # Synthetic data in the real BIXI layout (works offline)
 data:
@@ -15,8 +16,24 @@ data:
 ingest:
 	velocast-ingest --trips-dir data/raw/bixi
 
+validate:
+	velocast-validate
+
 train:
 	velocast-train
+
+# Full Prefect flow once: ingest, validate, train, report
+retrain:
+	python -m velocast.pipeline run --skip-ingest
+
+promote:
+	velocast-promote
+
+rollback:
+	velocast-promote --rollback
+
+model-check:
+	python scripts/check_model.py
 
 serve:
 	uvicorn service.app:app --reload --port 8000
@@ -25,7 +42,7 @@ test:
 	pytest -q
 
 up:
-	docker compose up -d --build mlflow api
+	docker compose up -d --build mlflow api prefect scheduler
 
 train-docker:
 	docker compose run --rm --build trainer

@@ -31,6 +31,18 @@ def save_local(pipeline: Any, path: Path, metadata: dict) -> None:
     log.info("Saved model to %s", path)
 
 
+def champion_version(settings: Settings) -> str | None:
+    """Version currently holding the serving alias, or None without MLflow."""
+    if not settings.mlflow_tracking_uri:
+        return None
+    import mlflow
+    from mlflow import MlflowClient
+
+    mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
+    mv = MlflowClient().get_model_version_by_alias(settings.model_name, settings.model_alias)
+    return str(mv.version)
+
+
 def load_model(settings: Settings) -> LoadedModel:
     if settings.mlflow_tracking_uri:
         try:

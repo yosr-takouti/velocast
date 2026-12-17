@@ -6,9 +6,12 @@ Steps:
   2. Compare against a naive baseline (mean per station, weekday type and hour)
      so the score means something.
   3. Log params, metrics and the model to MLflow.
-  4. Promotion gate: the new version only receives the "champion" alias if it
-     beats the current champion on the same holdout.
-  5. Refit on all data and register it.
+  4. Refit on all data, register the version as @challenger and attach the
+     evaluation (holdout RMSE, baseline, champion RMSE) as version tags.
+  5. Promotion: the very first model becomes @champion. After that, with
+     VELOCAST_PROMOTION_MODE=auto a version passing the gate is promoted at
+     once; in manual mode (default) it waits for velocast-promote, run by a
+     person or by the approval workflow in GitHub Actions.
 
 Usage:
     velocast-train
@@ -19,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import time
 from datetime import UTC, datetime
 
@@ -29,6 +33,7 @@ from sklearn.metrics import mean_absolute_error, mean_poisson_deviance, root_mea
 from velocast.config import Settings, get_settings
 from velocast.features import RAW_COLUMNS, SKOPS_TRUSTED_TYPES, TARGET, build_pipeline
 from velocast.model_store import save_local
+from velocast.registry import CHALLENGER, check_gate, policy_from_env, promote
 
 log = logging.getLogger(__name__)
 
@@ -62,18 +67,19 @@ def evaluate(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
     }
 
 
-def current_champion_rmse(settings: Settings, test: pd.DataFrame) -> float | None:
-    """Score the model that currently holds the alias on today's holdout."""
+def current_champion(settings: Settings, test: pd.DataFrame) -> tuple[str | None, float | None]:
+    """Version of the current champion and its RMSE on today's holdout."""
     import mlflow
     from mlflow import MlflowClient
     from mlflow.exceptions import MlflowException
 
     try:
-        MlflowClient().get_model_version_by_alias(settings.model_name, settings.model_alias)
+        mv = MlflowClient().get_model_version_by_alias(settings.model_name, "champion")
     except MlflowException:  # no registered model or no alias yet
-        return None
-    champion = mlflow.sklearn.load_model(f"models:/{settings.model_name}@{settings.model_alias}")
-    return evaluate(test[TARGET].to_numpy(), champion.predict(test[RAW_COLUMNS]))["rmse"]
+        return None, None
+    champion = mlflow.sklearn.load_model(f"models:/{settings.model_name}/{mv.version}")
+    rmse = evaluate(test[TARGET].to_numpy(), champion.predict(test[RAW_COLUMNS]))["rmse"]
+    return str(mv.version), rmse
 
 
 def run(holdout_weeks: int, refit: bool, params: dict, settings: Settings) -> dict:
@@ -107,8 +113,7 @@ def run(holdout_weeks: int, refit: bool, params: dict, settings: Settings) -> di
         mlflow.log_metric("rmse_lift_vs_baseline", lift)
         log.info("Holdout %s | baseline %s | lift %.1f%%", scores, base, 100 * lift)
 
-        champion_rmse = current_champion_rmse(settings, test)
-        promote = champion_rmse is None or scores["rmse"] < champion_rmse
+        champion_version, champion_rmse = current_champion(settings, test)
         if champion_rmse is not None:
             mlflow.log_metric("champion_holdout_rmse", champion_rmse)
 
@@ -126,14 +131,39 @@ def run(holdout_weeks: int, refit: bool, params: dict, settings: Settings) -> di
         )
         version = str(info.registered_model_version)
         client = MlflowClient()
-        if promote:
-            client.set_registered_model_alias(settings.model_name, settings.model_alias, version)
-            log.info("Version %s promoted to @%s", version, settings.model_alias)
+
+        # The evaluation travels with the version, so promotion can be decided
+        # later (and elsewhere) without the data.
+        eval_tags = {
+            "holdout_rmse": scores["rmse"],
+            "holdout_mae": scores["mae"],
+            "baseline_rmse": base["rmse"],
+            "holdout_start": str(test["hour"].min()),
+            "data_end": str(df["hour"].max()),
+            "run_id": active.info.run_id,
+            "git_sha": os.getenv("GITHUB_SHA", os.getenv("GIT_SHA", "unknown")),
+        }
+        if champion_rmse is not None:
+            eval_tags["champion_holdout_rmse"] = champion_rmse
+            eval_tags["champion_version_at_eval"] = champion_version
+        for k, v in eval_tags.items():
+            client.set_model_version_tag(settings.model_name, version, k, str(v))
+        client.set_registered_model_alias(settings.model_name, CHALLENGER, version)
+
+        gate = check_gate({k: str(v) for k, v in eval_tags.items()}, policy_from_env())
+        if champion_version is None:
+            decision = "promoted (first model)"
+        elif settings.promotion_mode == "auto" and gate.passed:
+            decision = "promoted (auto, gate passed)"
+        elif gate.passed:
+            decision = "waiting for approval (gate passed)"
         else:
-            client.set_registered_model_alias(settings.model_name, "challenger", version)
-            log.info("Version %s did not beat the champion (%.4f vs %.4f), tagged @challenger",
-                     version, scores["rmse"], champion_rmse)
-        mlflow.set_tag("promoted", str(promote))
+            decision = "rejected by gate"
+        promoted = decision.startswith("promoted")
+        if promoted:
+            promote(client, settings.model_name, version, actor="velocast-train")
+        log.info("Version %s: %s | %s", version, decision, " | ".join(gate.reasons))
+        mlflow.set_tags({"promoted": str(promoted), "decision": decision})
 
         metadata = {
             "version": version,
@@ -142,9 +172,13 @@ def run(holdout_weeks: int, refit: bool, params: dict, settings: Settings) -> di
             "data_end": str(df["hour"].max()),
             "holdout": scores,
             "baseline": base,
-            "promoted": promote,
+            "champion_holdout_rmse": champion_rmse,
+            "gate_passed": gate.passed,
+            "gate_reasons": gate.reasons,
+            "decision": decision,
+            "promoted": promoted,
         }
-        if promote:
+        if promoted:
             save_local(pipe, settings.local_model_path, metadata)
         return metadata
 
@@ -163,7 +197,7 @@ def main(argv: list[str] | None = None) -> None:
               "max_leaf_nodes": args.max_leaf_nodes}
     result = run(args.holdout_weeks, not args.no_refit, params, get_settings())
     print(f"Model version {result['version']} | holdout RMSE {result['holdout']['rmse']:.3f} "
-          f"| baseline RMSE {result['baseline']['rmse']:.3f} | promoted={result['promoted']}")
+          f"| baseline RMSE {result['baseline']['rmse']:.3f} | {result['decision']}")
 
 
 if __name__ == "__main__":
