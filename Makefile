@@ -1,6 +1,6 @@
 TF := terraform -chdir=infra/terraform
 
-.PHONY: tf-init tf-plan tf-apply tf-destroy kubeconfig upload-data argocd-ui api-forward install data ingest validate train retrain promote rollback model-check serve test up train-docker down clean
+.PHONY: tf-init tf-plan tf-apply tf-destroy kubeconfig upload-data argocd-ui api-forward install data ingest validate train retrain promote rollback monitor model-check serve test up train-docker down clean
 
 export MLFLOW_DISABLE_TELEMETRY=true
 export DO_NOT_TRACK=true
@@ -34,6 +34,11 @@ promote:
 rollback:
 	velocast-promote --rollback
 
+# Drift and live accuracy on the last 7 days of local prediction logs
+monitor:
+	VELOCAST_PREDICTION_LOG_DIR=data/prediction_logs velocast-monitor --days 7 \
+		--reference artifacts/reference_profile.json --actuals data/processed/hourly_station_demand.parquet
+
 model-check:
 	python scripts/check_model.py
 
@@ -44,7 +49,7 @@ test:
 	pytest -q
 
 up:
-	docker compose up -d --build mlflow api prefect scheduler
+	docker compose up -d --build mlflow api prefect scheduler prometheus pushgateway grafana
 
 train-docker:
 	docker compose run --rm --build trainer

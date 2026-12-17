@@ -36,12 +36,20 @@ def prepare(frame: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def predict_frame(pipeline, frame: pd.DataFrame) -> pd.DataFrame:
-    """Returns station, hour and expected_departures for each input row."""
+def run_model(pipeline, frame: pd.DataFrame) -> tuple[pd.DataFrame, np.ndarray]:
+    """Prepared inputs and non-negative predictions, rounded to 3 decimals."""
     x = prepare(frame)
-    preds = np.clip(pipeline.predict(x), 0, None)
+    return x, np.round(np.clip(pipeline.predict(x), 0, None), 3)
+
+
+def to_output(x: pd.DataFrame, preds: np.ndarray) -> pd.DataFrame:
     return pd.DataFrame({
         "station": x["station"].to_numpy(),
         "hour": x["hour"].to_numpy(),
-        "expected_departures": np.round(preds, 3),
+        "expected_departures": preds,
     })
+
+
+def predict_frame(pipeline, frame: pd.DataFrame) -> pd.DataFrame:
+    """Returns station, hour and expected_departures for each input row."""
+    return to_output(*run_model(pipeline, frame))

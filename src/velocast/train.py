@@ -21,6 +21,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import time
@@ -33,6 +34,7 @@ from sklearn.metrics import mean_absolute_error, mean_poisson_deviance, root_mea
 from velocast.config import Settings, get_settings
 from velocast.features import RAW_COLUMNS, SKOPS_TRUSTED_TYPES, TARGET, build_pipeline
 from velocast.model_store import save_local
+from velocast.monitoring import build_reference
 from velocast.registry import CHALLENGER, check_gate, policy_from_env, promote
 
 log = logging.getLogger(__name__)
@@ -107,11 +109,16 @@ def run(holdout_weeks: int, refit: bool, params: dict, settings: Settings) -> di
         pipe = build_pipeline(**params).fit(train[RAW_COLUMNS], train[TARGET])
         mlflow.log_metric("fit_seconds", time.perf_counter() - t0)
 
-        scores = evaluate(test[TARGET].to_numpy(), pipe.predict(test[RAW_COLUMNS]))
+        holdout_pred = pipe.predict(test[RAW_COLUMNS])
+        scores = evaluate(test[TARGET].to_numpy(), holdout_pred)
         mlflow.log_metrics({f"holdout_{k}": v for k, v in scores.items()})
         lift = 1 - scores["rmse"] / base["rmse"]
         mlflow.log_metric("rmse_lift_vs_baseline", lift)
         log.info("Holdout %s | baseline %s | lift %.1f%%", scores, base, 100 * lift)
+
+        # Training distribution, kept with the model for drift monitoring.
+        reference = build_reference(train, holdout_pred, scores["rmse"])
+        mlflow.log_dict(reference, "monitoring/reference_profile.json")
 
         champion_version, champion_rmse = current_champion(settings, test)
         if champion_rmse is not None:
@@ -180,6 +187,8 @@ def run(holdout_weeks: int, refit: bool, params: dict, settings: Settings) -> di
         }
         if promoted:
             save_local(pipe, settings.local_model_path, metadata)
+            settings.local_model_path.with_name("reference_profile.json").write_text(
+                json.dumps(reference, indent=2))
         return metadata
 
 

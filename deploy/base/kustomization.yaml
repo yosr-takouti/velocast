@@ -16,3 +16,16 @@ resources:
   - keda.yaml
   - retrain.yaml
   - networkpolicy.yaml
+  - monitor.yaml
+  - monitoring/scrape.yaml
+  - monitoring/prometheusrule.yaml
+
+# Grafana's sidecar picks up any ConfigMap labelled grafana_dashboard=1.
+configMapGenerator:
+  - name: velocast-grafana-dashboard
+    files:
+      - monitoring/dashboards/velocast.json
+    options:
+      disableNameSuffixHash: true
+      labels:
+        grafana_dashboard: "1"

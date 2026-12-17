@@ -81,3 +81,14 @@ def test_hot_reload_follows_the_champion_alias(client, trained_env):
     mc.set_registered_model_alias(name, "champion", original.version)
     assert refresh_model() is True
     assert client.get("/model").json()["version"] == str(original.version)
+
+
+def test_metrics_endpoint(client):
+    client.post("/predict", json={"items": [item(), item(station="Never seen before")]})
+    client.get("/batch/abc123")  # 503 without a queue: still counted, by route template
+    body = client.get("/metrics").text
+    assert 'velocast_predictions_total{source="online"}' in body
+    assert "velocast_unknown_station_rows_total" in body
+    assert 'route="/batch/{job_id}"' in body
+    assert "abc123" not in body  # ids never become labels
+    assert "velocast_model_info{" in body

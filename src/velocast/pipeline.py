@@ -1,6 +1,6 @@
 """Scheduled retraining with Prefect.
 
-    ingest  ->  validate  ->  train + register  ->  report
+    ingest  ->  validate  ->  publish actuals  ->  train + register  ->  report
 
 Each step is a Prefect task with its own retries, so a flaky download is
 retried without re-running the whole job, and a failed data check stops the
@@ -58,6 +58,21 @@ def validate_task(path: str, max_age_days: int | None) -> dict:
         logger.warning("Data check warning: %s", w)
     logger.info("Data OK: %s", report.stats)
     return report.to_dict()
+
+
+@task(name="publish-actuals", retries=2, retry_delay_seconds=30)
+def publish_task(path: str) -> str | None:
+    """Upload the validated hourly table so the monitoring job can compare
+    past predictions with what really happened."""
+    bucket = os.getenv("VELOCAST_DATA_BUCKET")
+    if not bucket:
+        return None
+    import boto3
+
+    key = "processed/hourly_station_demand.parquet"
+    boto3.client("s3").upload_file(path, bucket, key)
+    get_run_logger().info("Published s3://%s/%s", bucket, key)
+    return f"s3://{bucket}/{key}"
 
 
 @task(name="train", retries=1, retry_delay_seconds=60)
@@ -120,6 +135,7 @@ def retrain(
 
     path = str(s.hourly_path) if skip_ingest else ingest_task(trips_dir, weather_csv)
     data = validate_task(path, max_age_days)
+    publish_task(path)
     result = train_task(holdout_weeks, params or DEFAULT_PARAMS)
     report_task(data, result)
     return result

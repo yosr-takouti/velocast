@@ -44,7 +44,9 @@ USER 10001
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"
-CMD ["uvicorn", "service.app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
+# One process per pod: Kubernetes scales with more pods, and Prometheus
+# metrics stay simple (no multiprocess mode).
+CMD ["uvicorn", "service.app:app", "--host", "0.0.0.0", "--port", "8000"]
 
 # ---------------------------------------------------------------- trainer
 # Default command trains once. The compose "scheduler" service runs the same

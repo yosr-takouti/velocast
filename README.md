@@ -63,7 +63,7 @@ docker compose up -d --build              # mlflow, prefect, scheduler, api
 docker compose run --rm trainer           # first model, becomes @champion
 ```
 
-MLflow UI: http://localhost:5000. Prefect UI: http://localhost:4200. API docs: http://localhost:8000/docs.
+MLflow UI: http://localhost:5000. Prefect UI: http://localhost:4200. API docs: http://localhost:8000/docs. Grafana: http://localhost:3000. Prometheus: http://localhost:9090.
 
 Example request:
 
@@ -127,7 +127,7 @@ The API checks the registry every `VELOCAST_RELOAD_SECONDS` and swaps in the new
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci` | every push and PR | lint, 38 tests, builds the Docker images |
+| `ci` | every push and PR | lint, 50 tests, checks generated alerts and dashboard, builds the Docker images |
 | `model-check` | PRs touching model code | retrains on the fixed sample and fails if RMSE or MAE are more than 5% worse than `ci/reference_metrics.json` |
 | `promote-model` | manual, with approval | promotes or rolls back `@champion` |
 | `retrain-now` | manual | starts an extra run of the Prefect deployment |
@@ -224,6 +224,66 @@ Rough on-demand prices in ca-central-1 at the time of writing, to check against 
 
 Before pushing Terraform changes, run `terraform fmt -recursive infra/terraform`.
 
+## Monitoring (phase 4)
+
+### Three layers
+
+| Layer | What | Where it shows |
+|---|---|---|
+| **Service** | request rate, 5xx ratio, p50/p95/p99 latency per route, inference time, model version served, hot reloads | Prometheus scrapes `/metrics` every 15 s |
+| **Batch** | jobs by outcome, queue wait, rows, worker replicas from KEDA | worker pods expose metrics on port 9100 |
+| **Model** | input and prediction distributions, unknown stations, drift (PSI) per feature, live RMSE against real trips | `/metrics` live, plus a daily job that pushes to the Pushgateway |
+
+Everything is on one Grafana dashboard (`VeloCast`), loaded automatically in both the docker compose stack and on EKS.
+
+### Prediction logging
+
+Every prediction (inputs, output, model version, request or job id) is buffered in memory and written by a background thread to S3 as Parquet, partitioned by day and hour (`predictions/dt=2026-07-10/hour=17/part-*.parquet`). A request never waits on S3. If S3 is unavailable, the buffer is capped and the overflow is dropped and counted, so a logging outage can never take down serving. On a live test with 13,440 predictions, every row reached the log. Logs move to S3 Infrequent Access after 30 days and are deleted after 180.
+
+### Drift and live accuracy
+
+Each trained model stores a **reference profile** of its training data in MLflow (quantile bins for weather, hour and weekday mix, station mix, prediction distribution, holdout RMSE). The daily `velocast-monitor` job:
+
+1. reads the last 7 days of prediction logs
+2. computes the **PSI** of each feature against the champion's profile (under 0.1 stable, 0.1 to 0.25 moderate, above 0.25 significant)
+3. joins the predictions with the real departures published by the last retrain, and reports **live RMSE, MAE and bias** compared with the holdout RMSE
+4. writes a report to S3 and pushes the numbers to the Pushgateway
+
+On a live run with the synthetic data, two things showed up as they should. Traffic from late October was flagged on temperature (PSI 5.2) against a model trained mostly on spring and summer: a real seasonal shift, not a bug. Live accuracy stayed fine (0.90x the holdout RMSE). After a simulated cold snap (the same station-hours, 15 degrees colder), the prediction distribution moved as well (PSI 0.90) and live RMSE rose to 1.23x the holdout, with a negative bias: the model was now under-predicting.
+
+```bash
+make monitor        # locally, on data/prediction_logs
+```
+
+### Alerts
+
+Defined once in `scripts/gen_monitoring.py`, which writes both the plain Prometheus rules (docker compose) and the `PrometheusRule` (EKS). CI fails if the generated files are out of date, and every PromQL expression is checked by a parser.
+
+| Alert | Fires when |
+|---|---|
+| VelocastApiDown | no API target up for 5 min |
+| VelocastApiHighErrorRate | 5xx above 1% for 10 min |
+| VelocastPredictLatencyHigh | p95 of `/predict` above 300 ms for 10 min |
+| VelocastBatchJobsFailing | any failed batch job in 30 min |
+| VelocastBatchBacklog | p90 queue wait above 10 min |
+| VelocastFeatureDrift | any feature PSI above 0.25 |
+| VelocastAccuracyDegraded | live RMSE more than 1.3x the holdout |
+| VelocastUnknownStations | over 5% of predictions for unseen stations |
+| VelocastMonitorStale | the drift job has not succeeded in 2 days |
+| VelocastPredictionLogDropping | prediction log rows dropped for 15 min |
+
+The CloudWatch alarm on the dead-letter queue from phase 3 covers the case where workers are not running at all.
+
+### On EKS
+
+ArgoCD installs kube-prometheus-stack (Prometheus, Alertmanager, Grafana, kube-state-metrics) and the Pushgateway. The API is scraped through a `ServiceMonitor`, the workers through a `PodMonitor` (they have no Service since they scale to zero), and a NetworkPolicy lets only the monitoring namespace reach the worker metrics port. Terraform creates a random Grafana admin password instead of the chart's well-known default.
+
+```bash
+kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
+terraform -chdir=infra/terraform output -raw grafana_admin_password
+kubectl -n velocast create job --from=cronjob/velocast-monitor monitor-now
+```
+
 ## Training details
 
 - **Split:** the last 4 weeks are held out. Nothing from that period is seen during fitting.
@@ -267,13 +327,17 @@ Local API latency for one prediction, measured with 200 sequential requests: p50
 | `VELOCAST_WEBHOOK_URL` | unset | Slack or Teams webhook for run reports |
 | `VELOCAST_QUEUE_URL` | unset | SQS queue for batch jobs (enables `/batch`) |
 | `VELOCAST_BATCH_BUCKET` | unset | S3 bucket for batch inputs and results |
+| `VELOCAST_PREDICTION_LOG_BUCKET` | `VELOCAST_DATA_BUCKET` | S3 bucket for prediction logs |
+| `VELOCAST_PREDICTION_LOG_DIR` | unset | local folder for prediction logs instead of S3 |
+| `VELOCAST_PREDICTION_LOG_SAMPLE` | `1.0` | share of requests to log |
+| `VELOCAST_PUSHGATEWAY_URL` | unset | where velocast-monitor pushes its results |
 
 ## Roadmap
 
 - [x] **Phase 1:** ingestion, training with MLflow, FastAPI service, Docker, CI
 - [x] **Phase 2:** data validation, weekly Prefect retraining, evaluation gate, approved promotion and rollback in GitHub Actions, hot reload in the API, model regression check on PRs
 - [x] **Phase 3:** EKS with Terraform, SQS batch path scaled by KEDA from zero, EKS Pod Identity, GitOps with ArgoCD, deploy through GitHub OIDC
-- [ ] **Phase 4:** Prometheus and Grafana dashboards, prediction logging to S3, drift checks
+- [x] **Phase 4:** Prometheus metrics, Grafana dashboard, 10 alert rules, prediction logging to S3, daily drift (PSI) and live accuracy checks
 - [ ] **Phase 5:** Spot nodes, scale to zero, cost per 1,000 predictions before and after
 
 ## Data licence

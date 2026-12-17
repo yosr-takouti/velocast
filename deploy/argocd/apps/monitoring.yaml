@@ -1,0 +1,111 @@
+# Prometheus, Alertmanager, Grafana, kube-state-metrics and node-exporter,
+# from kube-prometheus-stack, sized for a small cluster.
+#
+#   kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
+#   user admin, password: terraform output -raw grafana_admin_password
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kube-prometheus-stack
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    # Pin an exact version once one has been tested on the cluster.
+    targetRevision: ">=70.0.0 <100.0.0"
+    helm:
+      valuesObject:
+        fullnameOverride: kube-prometheus-stack
+        prometheus:
+          prometheusSpec:
+            retention: 7d
+            # Pick up ServiceMonitors, PodMonitors and rules from every
+            # namespace, not only the ones labelled for this release.
+            serviceMonitorSelectorNilUsesHelmValues: false
+            podMonitorSelectorNilUsesHelmValues: false
+            ruleSelectorNilUsesHelmValues: false
+            resources:
+              requests:
+                cpu: 200m
+                memory: 512Mi
+            storageSpec:
+              volumeClaimTemplate:
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 10Gi
+        alertmanager:
+          alertmanagerSpec:
+            resources:
+              requests:
+                cpu: 20m
+                memory: 64Mi
+        grafana:
+          admin:
+            existingSecret: grafana-admin # created by Terraform
+            userKey: admin-user
+            passwordKey: admin-password
+          defaultDashboardsTimezone: America/Montreal
+          sidecar:
+            dashboards:
+              enabled: true
+              label: grafana_dashboard
+              searchNamespace: ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+        kubeStateMetrics:
+          enabled: true
+        nodeExporter:
+          enabled: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true # the operator CRDs are too large for client-side apply
+---
+# Receives the daily drift and accuracy results from the velocast-monitor job.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: prometheus-pushgateway
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: prometheus-pushgateway
+    targetRevision: ">=2.0.0 <4.0.0"
+    helm:
+      valuesObject:
+        fullnameOverride: prometheus-pushgateway
+        serviceMonitor:
+          enabled: true
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

@@ -1,0 +1,26 @@
+# Scrape configuration for the Prometheus Operator (kube-prometheus-stack).
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: velocast-api
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: velocast-api
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+---
+# Workers have no Service (they scale to zero), so they are scraped per pod.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: velocast-worker
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: velocast-worker
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 15s

@@ -1,0 +1,108 @@
+# Daily drift and live-accuracy check, 06:00 Montréal time.
+#
+# Reads the last 7 days of prediction logs from S3, compares them with the
+# reference profile stored with the @champion model, joins them with the
+# latest actual departures published by the retrain job, then pushes the
+# results to the Pushgateway (Grafana panels, Prometheus alerts) and writes
+# the report to S3 under monitoring/.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: velocast-monitor
+spec:
+  schedule: "0 6 * * *"
+  timeZone: America/Montreal
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 604800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: velocast-monitor
+        spec:
+          serviceAccountName: velocast-monitor
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            - name: fetch-actuals
+              image: amazon/aws-cli:2.27.0
+              command: ["sh", "-c"]
+              # Missing actuals are fine: the drift part still runs.
+              args:
+                - aws s3 cp "s3://${VELOCAST_DATA_BUCKET}/processed/hourly_station_demand.parquet" /work/actuals.parquet --only-show-errors || true
+              envFrom:
+                - configMapRef:
+                    name: velocast-aws
+              env:
+                - name: HOME
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 128Mi
+                limits:
+                  memory: 512Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                - name: tmp
+                  mountPath: /tmp
+          containers:
+            - name: monitor
+              image: velocast-trainer
+              command: ["sh", "-c"]
+              args:
+                - |
+                  set -e
+                  ACT=""
+                  if [ -f /work/actuals.parquet ]; then ACT="--actuals /work/actuals.parquet"; fi
+                  velocast-monitor --days 7 $ACT --out /work/report.json
+                  python -c "import boto3, os, datetime; boto3.client('s3').upload_file('/work/report.json', os.environ['VELOCAST_DATA_BUCKET'], 'monitoring/report-' + datetime.date.today().isoformat() + '.json')"
+              envFrom:
+                - configMapRef:
+                    name: velocast-aws
+              env:
+                - name: MLFLOW_TRACKING_URI
+                  value: http://velocast-mlflow:5000
+                - name: VELOCAST_PUSHGATEWAY_URL
+                  value: http://prometheus-pushgateway.monitoring:9091
+                - name: HOME
+                  value: /tmp
+              resources:
+                requests:
+                  cpu: 250m
+                  memory: 1Gi
+                limits:
+                  memory: 2Gi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: work
+                  mountPath: /work
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: work
+              emptyDir:
+                sizeLimit: 2Gi
+            - name: tmp
+              emptyDir: {}
