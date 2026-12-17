@@ -47,6 +47,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install checkov
+      - run: pip install "checkov==3.4.15" # pinned: new Checkov releases add checks
       - name: Checkov (Terraform and Kubernetes)
         run: checkov -d infra/terraform -d deploy --framework terraform kubernetes --config-file .checkov.yaml

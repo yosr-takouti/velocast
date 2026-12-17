@@ -10,6 +10,12 @@ variable "region" {
   default     = "ca-central-1"
 }
 
+variable "availability_zones" {
+  description = "Zones for the subnets (ca-central-1 has 1a, 1b and 1d)"
+  type        = list(string)
+  default     = ["ca-central-1a", "ca-central-1b"]
+}
+
 variable "github_repo" {
   description = "owner/name of the GitHub repository, used for OIDC trust and ArgoCD"
   type        = string

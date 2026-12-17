@@ -1,9 +1,7 @@
-data "aws_availability_zones" "available" {
-  state = "available"
-}
-
 locals {
-  azs = slice(data.aws_availability_zones.available.names, 0, 2)
+  # Two fixed zones instead of "the first two the API returns": the subnets
+  # can never move to another zone when AWS adds or reorders zones.
+  azs = var.availability_zones
 }
 
 module "vpc" {
